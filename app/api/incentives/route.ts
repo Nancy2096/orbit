@@ -55,6 +55,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "El empleado no pertenece a la agencia seleccionada" }, { status: 400 })
   }
 
+  // Los incentivos se capturan en pesos: no heredan la moneda de pago del
+  // colaborador (antes un monto en MXN quedaba guardado como USD).
+  const { data: mxn } = await service.from("currencies").select("id").eq("code", "MXN").maybeSingle()
+
   const year = requestDate.slice(0, 4)
   const row = {
     agency_id: agencyId,
@@ -64,7 +68,7 @@ export async function POST(request: NextRequest) {
     description: text(body.description, 2000),
     notes: text(body.notes, 2000),
     amount,
-    currency_id: staff.payroll_payment_currency_id || staff.currency_id || null,
+    currency_id: mxn?.id ?? null,
     pay_in_payroll_date: payDate,
     status: "pending",
     created_by: actor.userId,
