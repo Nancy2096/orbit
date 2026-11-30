@@ -2,7 +2,8 @@
 
 import { useEffect, useState, useCallback } from "react"
 import { useParams } from "next/navigation"
-import { createClient } from "@/lib/supabase/client"
+import useSWR from "swr"
+import { resolveStaffEvaluationTemplate } from "@/lib/staff-evaluation-templates"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import {
@@ -22,130 +23,12 @@ import {
   Star,
 } from "lucide-react"
 
-// Evaluation templates (same as in evaluations page)
-const evaluationTemplates = [
-  {
-    id: "360-complete",
-    name: "Evaluación 360° Completa",
-    type: "360",
-    questions: [
-      { text: "Demuestra conocimiento técnico en su área", category: "Competencias Técnicas" },
-      { text: "Aplica las mejores prácticas en su trabajo", category: "Competencias Técnicas" },
-      { text: "Se mantiene actualizado en su campo", category: "Competencias Técnicas" },
-      { text: "Resuelve problemas técnicos de manera efectiva", category: "Competencias Técnicas" },
-      { text: "Comunica ideas de manera clara y efectiva", category: "Comunicación" },
-      { text: "Escucha activamente a los demás", category: "Comunicación" },
-      { text: "Proporciona retroalimentación constructiva", category: "Comunicación" },
-      { text: "Se expresa de manera profesional", category: "Comunicación" },
-      { text: "Colabora efectivamente con el equipo", category: "Trabajo en Equipo" },
-      { text: "Apoya a sus compañeros cuando lo necesitan", category: "Trabajo en Equipo" },
-      { text: "Contribuye positivamente al ambiente laboral", category: "Trabajo en Equipo" },
-      { text: "Comparte conocimientos con el equipo", category: "Trabajo en Equipo" },
-      { text: "Toma decisiones acertadas", category: "Liderazgo" },
-      { text: "Motiva e inspira a otros", category: "Liderazgo" },
-      { text: "Delega tareas de manera efectiva", category: "Liderazgo" },
-      { text: "Asume responsabilidad por sus acciones", category: "Liderazgo" },
-      { text: "Cumple con los plazos establecidos", category: "Resultados" },
-      { text: "Alcanza los objetivos propuestos", category: "Resultados" },
-      { text: "Mantiene altos estándares de calidad", category: "Resultados" },
-      { text: "Busca mejorar continuamente", category: "Resultados" },
-    ],
-    scale: [
-      { value: 1, label: "Muy por debajo de lo esperado" },
-      { value: 2, label: "Por debajo de lo esperado" },
-      { value: 3, label: "Cumple lo esperado" },
-      { value: 4, label: "Supera lo esperado" },
-      { value: 5, label: "Excepcional" },
-    ],
-  },
-  {
-    id: "kpis-eval",
-    name: "Evaluación de KPIs",
-    type: "kpis",
-    questions: [
-      { text: "Cumplimiento de metas de ventas/producción", category: "Resultados" },
-      { text: "Calidad del trabajo entregado", category: "Calidad" },
-      { text: "Puntualidad en entregas", category: "Tiempo" },
-      { text: "Eficiencia en el uso de recursos", category: "Eficiencia" },
-      { text: "Satisfacción del cliente interno/externo", category: "Servicio" },
-      { text: "Cumplimiento de procesos y procedimientos", category: "Cumplimiento" },
-      { text: "Iniciativas de mejora implementadas", category: "Innovación" },
-      { text: "Reducción de errores o retrabajos", category: "Calidad" },
-      { text: "Colaboración con otros departamentos", category: "Colaboración" },
-      { text: "Cumplimiento de presupuesto asignado", category: "Finanzas" },
-    ],
-    scale: [
-      { value: 1, label: "0-20% cumplimiento" },
-      { value: 2, label: "21-40% cumplimiento" },
-      { value: 3, label: "41-60% cumplimiento" },
-      { value: 4, label: "61-80% cumplimiento" },
-      { value: 5, label: "81-100% cumplimiento" },
-    ],
-  },
-  {
-    id: "competencies-eval",
-    name: "Evaluación de Competencias",
-    type: "competencies",
-    questions: [
-      { text: "Orientación a resultados", category: "Core" },
-      { text: "Trabajo en equipo", category: "Core" },
-      { text: "Comunicación efectiva", category: "Core" },
-      { text: "Adaptabilidad al cambio", category: "Core" },
-      { text: "Pensamiento analítico", category: "Funcional" },
-      { text: "Planificación y organización", category: "Funcional" },
-      { text: "Toma de decisiones", category: "Funcional" },
-      { text: "Gestión del tiempo", category: "Funcional" },
-      { text: "Liderazgo", category: "Gerencial" },
-      { text: "Desarrollo de personas", category: "Gerencial" },
-      { text: "Visión estratégica", category: "Gerencial" },
-      { text: "Negociación", category: "Gerencial" },
-    ],
-    scale: [
-      { value: 1, label: "No desarrollada" },
-      { value: 2, label: "En desarrollo" },
-      { value: 3, label: "Competente" },
-      { value: 4, label: "Avanzado" },
-      { value: 5, label: "Experto" },
-    ],
-  },
-  {
-    id: "potential-eval",
-    name: "Evaluación de Potencial",
-    type: "potential",
-    questions: [
-      { text: "Capacidad de aprendizaje rápido", category: "Aprendizaje" },
-      { text: "Curiosidad intelectual", category: "Aprendizaje" },
-      { text: "Ambición profesional saludable", category: "Motivación" },
-      { text: "Compromiso con la organización", category: "Motivación" },
-      { text: "Capacidad para asumir mayores responsabilidades", category: "Crecimiento" },
-      { text: "Habilidad para manejar complejidad", category: "Crecimiento" },
-      { text: "Resiliencia ante la adversidad", category: "Carácter" },
-      { text: "Integridad y ética profesional", category: "Carácter" },
-      { text: "Influencia positiva en otros", category: "Impacto" },
-      { text: "Visión de futuro", category: "Impacto" },
-    ],
-    scale: [
-      { value: 1, label: "Bajo potencial" },
-      { value: 2, label: "Potencial limitado" },
-      { value: 3, label: "Potencial moderado" },
-      { value: 4, label: "Alto potencial" },
-      { value: 5, label: "Potencial excepcional" },
-    ],
-  },
-]
-
 interface AssignmentData {
-  id: string
   evaluator_type: string
-  evaluator_name: string | null
-  status: string
-  staff_evaluation_id: string
   staff_evaluations: {
-    id: string
     evaluation_type: string
     template_id: string | null
     staff: {
-      id: string
       first_name: string
       last_name: string
       position: string | null
@@ -153,6 +36,13 @@ interface AssignmentData {
       department_rel: { name: string } | null
     }
   }
+}
+
+async function fetchAssignment(url: string): Promise<{ assignment: AssignmentData }> {
+  const res = await fetch(url)
+  const payload = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(payload?.error || "Error al cargar la evaluación")
+  return payload
 }
 
 const evaluatorTypeLabels: Record<string, string> = {
@@ -173,10 +63,6 @@ export default function StaffEvaluationPage() {
   const params = useParams()
   const token = params.token as string
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [assignment, setAssignment] = useState<AssignmentData | null>(null)
-  const [template, setTemplate] = useState<(typeof evaluationTemplates)[0] | null>(null)
   const [currentQuestion, setCurrentQuestion] = useState(0)
   const [answers, setAnswers] = useState<Record<number, number>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -187,113 +73,24 @@ export default function StaffEvaluationPage() {
   const [direction, setDirection] = useState<"next" | "prev">("next")
   const [elapsed, setElapsed] = useState(0)
 
-  useEffect(() => {
-    async function loadEvaluation() {
-      try {
-        const supabase = createClient()
+  const { data, error: loadError, isLoading: loading } = useSWR<{ assignment: AssignmentData }>(
+    token ? `/api/public/staff-evaluations/${encodeURIComponent(token)}` : null,
+    fetchAssignment,
+    { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false },
+  )
+  const assignment = data?.assignment ?? null
+  const template = assignment
+    ? resolveStaffEvaluationTemplate(
+        assignment.staff_evaluations.template_id,
+        assignment.staff_evaluations.evaluation_type,
+      )
+    : null
+  const error = loadError
+    ? (loadError as Error).message
+    : assignment && !template
+      ? "Plantilla de evaluación no encontrada"
+      : null
 
-        const { data: tokenData, error: tokenError } = await supabase
-          .from("staff_evaluation_tokens")
-          .select(`
-            *,
-            assignment:staff_evaluation_assignments(
-              id,
-              evaluator_type,
-              evaluator_name,
-              status,
-              staff_evaluation_id,
-              staff_evaluations(
-                id,
-                evaluation_type,
-                template_id,
-                staff(
-                  id,
-                  first_name,
-                  last_name,
-                  position,
-                  agency_rel:agencies(name),
-                  department_rel:departments!staff_department_id_fkey(name)
-                )
-              )
-            )
-          `)
-          .eq("token", token)
-          .single()
-
-        if (tokenError || !tokenData) {
-          setError("Enlace no válido o expirado")
-          setLoading(false)
-          return
-        }
-
-        if (new Date(tokenData.expires_at) < new Date()) {
-          setError("Este enlace ha expirado")
-          setLoading(false)
-          return
-        }
-
-        if (tokenData.used_at) {
-          setError("Esta evaluación ya fue completada")
-          setLoading(false)
-          return
-        }
-
-        const assignmentData = tokenData.assignment as AssignmentData
-        setAssignment(assignmentData)
-
-        // Find template
-        const evalType = assignmentData.staff_evaluations.evaluation_type
-        const templateId = assignmentData.staff_evaluations.template_id
-
-        // Map system template IDs to local templates
-        const templateIdMap: Record<string, string> = {
-          "tpl-4": "360-complete", // Evaluación 360° Completa
-          "tpl-5": "360-complete", // Clima Laboral -> use 360
-          "tpl-6": "competencies-eval", // Evaluación por Competencias
-        }
-
-        const mappedTemplateId = templateId ? templateIdMap[templateId] || templateId : null
-
-        let foundTemplate = evaluationTemplates.find((t) => t.id === mappedTemplateId)
-        if (!foundTemplate) {
-          const typeMap: Record<string, string> = {
-            "360": "360-complete",
-            kpis: "kpis-eval",
-            competencies: "competencies-eval",
-            potential: "potential-eval",
-          }
-          foundTemplate = evaluationTemplates.find((t) => t.id === typeMap[evalType])
-        }
-        if (!foundTemplate) {
-          foundTemplate = evaluationTemplates.find((t) => t.type === evalType)
-        }
-
-        if (!foundTemplate) {
-          setError("Plantilla de evaluación no encontrada")
-          setLoading(false)
-          return
-        }
-
-        setTemplate(foundTemplate)
-
-        // Mark as in progress if pending
-        if (assignmentData.status === "pending") {
-          await supabase
-            .from("staff_evaluation_assignments")
-            .update({ status: "in_progress", started_at: new Date().toISOString() })
-            .eq("id", assignmentData.id)
-        }
-
-        setLoading(false)
-      } catch (err) {
-        console.error("Error loading evaluation:", err)
-        setError("Error al cargar la evaluación")
-        setLoading(false)
-      }
-    }
-
-    loadEvaluation()
-  }, [token])
 
   // Cronómetro
   useEffect(() => {
@@ -338,63 +135,16 @@ export default function StaffEvaluationPage() {
     setSubmitting(true)
 
     try {
-      const supabase = createClient()
+      const res = await fetch(`/api/public/staff-evaluations/${encodeURIComponent(token)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers }),
+      })
 
-      const responses = Object.entries(answers).map(([questionIndex, value]) => ({
-        assignment_id: assignment.id,
-        question_index: parseInt(questionIndex),
-        answer_value: value,
-      }))
-
-      const { error: responsesError } = await supabase.from("staff_evaluation_responses").insert(responses)
-
-      if (responsesError) {
-        console.error("Error saving responses:", responsesError)
-        alert("Error al guardar las respuestas")
-        setSubmitting(false)
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null)
+        alert(payload?.error || "Error al guardar las respuestas")
         return
-      }
-
-      const totalValue = Object.values(answers).reduce((sum, val) => sum + val, 0)
-      const maxPossible = template.questions.length * 5
-      const score = Math.round((totalValue / maxPossible) * 100)
-
-      const { error: assignmentError } = await supabase
-        .from("staff_evaluation_assignments")
-        .update({
-          status: "completed",
-          score: score,
-          completed_at: new Date().toISOString(),
-        })
-        .eq("id", assignment.id)
-
-      if (assignmentError) {
-        console.error("Error updating assignment:", assignmentError)
-      }
-
-      await supabase
-        .from("staff_evaluation_tokens")
-        .update({ used_at: new Date().toISOString() })
-        .eq("token", token)
-
-      const { data: allAssignments } = await supabase
-        .from("staff_evaluation_assignments")
-        .select("status, score")
-        .eq("staff_evaluation_id", assignment.staff_evaluation_id)
-
-      if (allAssignments && allAssignments.every((a) => a.status === "completed")) {
-        const avgScore = Math.round(
-          allAssignments.reduce((sum, a) => sum + (a.score || 0), 0) / allAssignments.length,
-        )
-
-        await supabase
-          .from("staff_evaluations")
-          .update({
-            status: "completed",
-            score: avgScore,
-            completed_at: new Date().toISOString(),
-          })
-          .eq("id", assignment.staff_evaluation_id)
       }
 
       setCompleted(true)
