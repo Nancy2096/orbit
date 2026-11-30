@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react"
 import { useParams } from "next/navigation"
-import { createClient } from "@/lib/supabase/client"
+import useSWR from "swr"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import {
@@ -29,25 +29,31 @@ interface Question {
 }
 
 interface EvaluationData {
-  id: string
   evaluation_type: string
-  status: string
   candidate: {
     first_name: string
-    last_name: string
   }
 }
 
+interface EvaluationResponse {
+  evaluation: EvaluationData
+  questions: Question[]
+}
+
 const OPTION_LETTERS = ["A", "B", "C", "D", "E", "F"]
+const EMPTY_QUESTIONS: Question[] = []
+
+async function fetchEvaluation(url: string): Promise<EvaluationResponse> {
+  const res = await fetch(url)
+  const payload = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(payload?.error || "Error al cargar la evaluación.")
+  return payload
+}
 
 export default function PublicEvaluationPage() {
   const params = useParams()
   const token = params.token as string
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [evaluation, setEvaluation] = useState<EvaluationData | null>(null)
-  const [questions, setQuestions] = useState<Question[]>([])
   const [answers, setAnswers] = useState<Record<string, number>>({})
   const [currentQuestion, setCurrentQuestion] = useState(0)
   const [submitting, setSubmitting] = useState(false)
@@ -73,80 +79,14 @@ export default function PublicEvaluationPage() {
     medical: "Responde con sinceridad este breve cuestionario de salud. Tus datos son confidenciales.",
   }
 
-  useEffect(() => {
-    async function loadEvaluation() {
-      try {
-        const supabase = createClient()
-
-        const { data: tokenData, error: tokenError } = await supabase
-          .from("evaluation_tokens")
-          .select(`
-            *,
-            candidate_evaluation:candidate_evaluations(
-              id,
-              evaluation_type,
-              status,
-              candidate:candidates(first_name, last_name)
-            )
-          `)
-          .eq("token", token)
-          .single()
-
-        if (tokenError || !tokenData) {
-          setError("El enlace no es válido o ha expirado.")
-          setLoading(false)
-          return
-        }
-
-        if (new Date(tokenData.expires_at) < new Date()) {
-          setError("El enlace ha expirado. Por favor solicita uno nuevo.")
-          setLoading(false)
-          return
-        }
-
-        if (tokenData.used_at) {
-          setError("Esta evaluación ya ha sido completada.")
-          setLoading(false)
-          return
-        }
-
-        const evalData = tokenData.candidate_evaluation
-        if (!evalData || evalData.status === "completed") {
-          setError("Esta evaluación ya ha sido completada.")
-          setLoading(false)
-          return
-        }
-
-        setEvaluation({
-          id: evalData.id,
-          evaluation_type: evalData.evaluation_type,
-          status: evalData.status,
-          candidate: evalData.candidate,
-        })
-
-        const { data: questionsData, error: questionsError } = await supabase
-          .from("evaluation_questions")
-          .select("*")
-          .eq("evaluation_type", evalData.evaluation_type)
-          .order("question_order", { ascending: true })
-
-        if (questionsError) {
-          setError("Error al cargar las preguntas.")
-          setLoading(false)
-          return
-        }
-
-        setQuestions(questionsData || [])
-        setLoading(false)
-      } catch (err) {
-        console.error("Error loading evaluation:", err)
-        setError("Error al cargar la evaluación.")
-        setLoading(false)
-      }
-    }
-
-    loadEvaluation()
-  }, [token])
+  const { data, error: loadError, isLoading: loading } = useSWR<EvaluationResponse>(
+    token ? `/api/public/evaluations/${encodeURIComponent(token)}` : null,
+    fetchEvaluation,
+    { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false },
+  )
+  const evaluation = data?.evaluation ?? null
+  const questions = data?.questions ?? EMPTY_QUESTIONS
+  const error = loadError ? (loadError as Error).message : null
 
   // Cronómetro que corre durante la encuesta
   useEffect(() => {
@@ -186,58 +126,17 @@ export default function PublicEvaluationPage() {
 
     setSubmitting(true)
     try {
-      const supabase = createClient()
+      const res = await fetch(`/api/public/evaluations/${encodeURIComponent(token)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers }),
+      })
 
-      const responses = Object.entries(answers).map(([questionId, value]) => ({
-        candidate_evaluation_id: evaluation.id,
-        question_id: questionId,
-        answer_value: value,
-      }))
-
-      const { error: responsesError } = await supabase.from("evaluation_responses").insert(responses)
-
-      if (responsesError) {
-        console.error("Error saving responses:", responsesError)
-        alert("Error al guardar las respuestas. Por favor intenta de nuevo.")
-        setSubmitting(false)
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null)
+        alert(payload?.error || "Error al guardar las respuestas. Por favor intenta de nuevo.")
         return
       }
-
-      const totalQuestions = questions.length
-      let correctAnswers = 0
-
-      if (evaluation.evaluation_type === "psychometric") {
-        const correctAnswerMap: Record<number, number> = { 1: 2, 2: 1, 3: 1, 4: 2, 5: 3 }
-        questions.forEach((q, idx) => {
-          if (answers[q.id] === correctAnswerMap[idx + 1]) correctAnswers++
-        })
-      } else if (evaluation.evaluation_type === "technical") {
-        const correctAnswerMap: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 1, 5: 1 }
-        questions.forEach((q, idx) => {
-          if (answers[q.id] === correctAnswerMap[idx + 1]) correctAnswers++
-        })
-      } else {
-        const totalValue = Object.values(answers).reduce((sum, val) => sum + val, 0)
-        const maxPossible = evaluation.evaluation_type === "personality" ? totalQuestions * 5 : totalQuestions
-        correctAnswers = Math.round((totalValue / maxPossible) * totalQuestions)
-      }
-
-      const score = Math.round((correctAnswers / totalQuestions) * 100)
-
-      const { error: updateError } = await supabase
-        .from("candidate_evaluations")
-        .update({
-          status: "completed",
-          score: score,
-          completed_at: new Date().toISOString(),
-        })
-        .eq("id", evaluation.id)
-
-      if (updateError) {
-        console.error("Error updating evaluation:", updateError)
-      }
-
-      await supabase.from("evaluation_tokens").update({ used_at: new Date().toISOString() }).eq("token", token)
 
       setCompleted(true)
     } catch (err) {

@@ -1,4 +1,4 @@
-import { createClient } from "@/lib/supabase/server"
+import { createAdminClient } from "@/lib/supabase/admin"
 import { NextResponse } from "next/server"
 import { SURVEY_QUESTIONS } from "@/lib/onboarding"
 
@@ -8,7 +8,7 @@ export async function GET(
   { params }: { params: Promise<{ token: string }> },
 ) {
   const { token } = await params
-  const supabase = await createClient()
+  const supabase = createAdminClient()
 
   const { data: survey, error } = await supabase
     .from("onboarding_surveys")
@@ -53,7 +53,7 @@ export async function POST(
   { params }: { params: Promise<{ token: string }> },
 ) {
   const { token } = await params
-  const supabase = await createClient()
+  const supabase = createAdminClient()
 
   const body = await req.json()
   const responses = body?.responses
