@@ -44,7 +44,7 @@ export interface ReconciliationData {
   legacy: boolean
   payments: StaffPayment[]
   audit: AuditRow[]
-  permissions: { editPaid: boolean; cancel: boolean }
+  permissions: { editPaid: boolean; editPaymentDate: boolean; cancel: boolean }
 }
 
 const fetcher = async (url: string) => {
@@ -274,6 +274,8 @@ const ACTION_LABELS: Record<string, string> = {
   entry_edited: "Renglón editado",
   staff_payment_cancelled: "Pago de colaborador cancelado",
   period_payment_cancelled: "Pago de nómina cancelado",
+  period_payment_date_corrected: "Fecha de pago de la nómina corregida",
+  duplicate_movements_removed: "Movimientos duplicados eliminados",
 }
 
 const summarize = (row: AuditRow) => {
@@ -284,7 +286,96 @@ const summarize = (row: AuditRow) => {
   if (row.action === "reconciled") return `Monto ${a.amount ?? ""} · ${a.movement_date ?? ""}`
   if (row.action === "unreconciled") return `Se borró el movimiento de ${b.amount ?? ""}`
   if (row.action === "entry_edited") return `Neto ${b.net_pay ?? ""} → ${a.net_pay ?? ""}`
+  if (row.action === "period_payment_date_corrected")
+    return `${b.payment_date ?? ""} → ${a.payment_date ?? ""} · ${a.movements_updated ?? 0} movimiento(s)`
   return ""
+}
+
+// Corrige la fecha de pago de una nómina del esquema anterior. Solo cambia la fecha.
+export function PeriodPaymentDateDialog({
+  periodId,
+  currentDate,
+  open,
+  onOpenChange,
+  onChanged,
+}: {
+  periodId: string
+  currentDate: string | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onChanged: () => void | Promise<void>
+}) {
+  const [date, setDate] = useState(currentDate?.slice(0, 10) ?? "")
+  const [reason, setReason] = useState("")
+  const [busy, setBusy] = useState(false)
+  const valid = !!date && date <= todayInMexico() && reason.trim().length >= 5
+
+  const submit = async () => {
+    if (!valid || busy) return
+    setBusy(true)
+    try {
+      const r = await postReconciliation(periodId, { action: "set_period_date", date, reason: reason.trim() })
+      toast.success(`Fecha de pago corregida (${r.movements_updated ?? 0} movimiento(s) bancario(s))`)
+      setReason("")
+      onOpenChange(false)
+      await onChanged()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo corregir la fecha")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Corregir fecha de pago</DialogTitle>
+          <DialogDescription>
+            Cambia la fecha de la nómina y de sus movimientos bancarios. Los montos no cambian. Queda registrado en la
+            bitácora.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="period-pay-date">Fecha real de pago</Label>
+            <Input
+              id="period-pay-date"
+              type="date"
+              className="w-44"
+              value={date}
+              max={todayInMexico()}
+              onChange={(e) => setDate(e.target.value)}
+            />
+            {currentDate && (
+              <p className="text-xs text-muted-foreground">Fecha registrada: {currentDate.slice(0, 10)}</p>
+            )}
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="period-pay-reason">Motivo</Label>
+            <Textarea
+              id="period-pay-reason"
+              rows={3}
+              maxLength={1000}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Describe por qué se corrige la fecha"
+            />
+            <p className="text-xs text-muted-foreground">Mínimo 5 caracteres.</p>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            Cancelar
+          </Button>
+          <Button onClick={submit} disabled={!valid || busy}>
+            {busy && <Spinner className="mr-2 h-4 w-4" />}
+            Guardar fecha
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 export function PayrollAuditLog({ audit, staffName }: { audit: AuditRow[]; staffName: (id: string) => string }) {

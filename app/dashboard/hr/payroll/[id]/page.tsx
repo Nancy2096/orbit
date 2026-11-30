@@ -16,8 +16,11 @@ import {
   ReconciliationBadge,
   ReasonDialog,
   PayrollAuditLog,
+  PeriodPaymentDateDialog,
   todayInMexico,
 } from "@/components/hr/payroll-reconciliation"
+import { TerminationAlert } from "@/components/hr/payroll-terminations"
+import type { TerminationStaffLike } from "@/lib/payroll-terminations"
 import { Textarea } from "@/components/ui/textarea"
 import { logPayrollHistory } from "@/lib/payroll-history"
 import { usePermissions } from "@/components/dashboard/permissions-provider"
@@ -292,6 +295,8 @@ export default function PayrollDetailPage({
   const [pendingDate, setPendingDate] = useState<{ staffId: string; date: string } | null>(null)
   const [cancelStaffId, setCancelStaffId] = useState<string | null>(null)
   const [savingDateStaffId, setSavingDateStaffId] = useState<string | null>(null)
+  const [staffStatusById, setStaffStatusById] = useState<Record<string, TerminationStaffLike>>({})
+  const [periodDateOpen, setPeriodDateOpen] = useState(false)
   const recon = usePayrollReconciliation(
     resolvedParams.id,
     period?.status === "paid" || period?.status === "cancelled",
@@ -517,10 +522,18 @@ export default function PayrollDetailPage({
           const { data: staffRows } = await supabase
             .from("staff")
             .select(
-              "id, payroll_bank_name, payroll_payment_currency_id, payroll_exchange_rate, currency_id, is_active, hire_date, status_change_date",
+              "id, payroll_bank_name, payroll_payment_currency_id, payroll_exchange_rate, currency_id, is_active, hire_date, status_change_date, employment_status",
             )
             .in("id", snapshotStaffIds)
           const staffById = new Map((staffRows || []).map((r: any) => [r.id, r]))
+          setStaffStatusById(
+            Object.fromEntries(
+              (staffRows || []).map((r: any) => [
+                r.id,
+                { employment_status: r.employment_status, status_change_date: r.status_change_date },
+              ]),
+            ),
+          )
 
           // Una nómina pagada queda congelada. Una por realizar (calculada o
           // aprobada) toma la moneda vigente de Sueldos y salarios y omite al
@@ -791,7 +804,7 @@ export default function PayrollDetailPage({
         const baseSalary = calculateBaseSalary(staff, periodData.period_type, periodData.start_date, periodData.end_date)
         const bonuses = bonusesByStaff[staff.id] || 0
         const commissions = commissionsByStaff[staff.id] || 0
-        // Finiquito pendiente de la baja (último pago). Se liquida una sola vez.
+        // Finiquito pendiente de la baja (��ltimo pago). Se liquida una sola vez.
         const finiquito =
           staff.employment_status === "terminated" && !staff.finiquito_paid_at
             ? Number(staff.finiquito || 0)
@@ -2233,6 +2246,13 @@ export default function PayrollDetailPage({
         </div>
       </div>
 
+      <TerminationAlert
+        startDate={period.start_date}
+        endDate={period.end_date}
+        statusById={staffStatusById}
+        entries={entries.filter((e) => !e.payment_cancelled) as any}
+      />
+
       <Dialog open={usdCorrectionOpen} onOpenChange={(open) => !savingUsdCorrection && setUsdCorrectionOpen(open)}>
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
@@ -2718,6 +2738,28 @@ export default function PayrollDetailPage({
           activeStaffIds={entries.filter((e) => !e.payment_cancelled).map((e) => e.staff_id)}
           onChanged={refreshAfterReconChange}
         />
+      )}
+
+      {isPaid && reconData?.legacy && (reconData.permissions.editPaymentDate || reconData.permissions.editPaid) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium">Fecha de pago de la nómina</p>
+            <p className="text-sm text-muted-foreground">
+              {period.payment_date ? formatDate(period.payment_date) : "Sin fecha registrada"}
+            </p>
+          </div>
+          <Button variant="outline" onClick={() => setPeriodDateOpen(true)}>
+            Corregir fecha de pago
+          </Button>
+          <PeriodPaymentDateDialog
+            key={period.payment_date ?? "none"}
+            periodId={period.id}
+            currentDate={period.payment_date ?? null}
+            open={periodDateOpen}
+            onOpenChange={setPeriodDateOpen}
+            onChanged={refreshAfterReconChange}
+          />
+        </div>
       )}
 
       {reconData && reconData.audit.length > 0 && (

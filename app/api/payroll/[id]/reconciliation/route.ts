@@ -95,6 +95,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         return NextResponse.json({ results })
       }
 
+      // Corrige la fecha de pago de una nómina del esquema anterior (solo fecha, no montos).
+      case "set_period_date": {
+        const date = typeof body.date === "string" ? body.date : ""
+        if (!DATE_RE.test(date) || Number.isNaN(Date.parse(date))) return bad("Fecha inválida")
+        const reason = cleanReason(body.reason)
+        if (reason.length < 5) return bad("El motivo debe tener al menos 5 caracteres")
+        const { data, error } = await service.rpc("payroll_correct_payment_date", {
+          p_period: id,
+          p_date: date,
+          p_reason: reason,
+          p_user: userId,
+        })
+        if (error) return bad(error.message)
+        return NextResponse.json(data)
+      }
+
       // Edita el renglón de un colaborador en una nómina pagada (montos recalculados aquí).
       case "edit_entry": {
         if (!isUuid(body.staffId)) return bad("Colaborador inválido")

@@ -45,6 +45,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { toast } from "sonner"
 import { Plus, Search, Wallet, Calendar, DollarSign, Users, Eye, CheckCircle, MoreHorizontal, Pencil, Trash2, Download } from "lucide-react"
 import { sumByCurrency, type CurrencyTotals, type PaymentEntryLike } from "@/lib/payroll-currency"
+import { TerminationsReview } from "@/components/hr/payroll-terminations"
 
 interface PayrollPeriod {
   id: string
@@ -506,6 +507,8 @@ export default function PayrollPage() {
           )}
         </CardContent>
       </Card>
+
+      <TerminationsReview />
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
