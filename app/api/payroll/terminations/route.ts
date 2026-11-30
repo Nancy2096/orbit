@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { getPayrollActor, type SnapshotEntry } from "@/lib/payroll-reconciliation-server"
-import { terminationTiming, type TerminationReviewRow } from "@/lib/payroll-terminations"
+import { terminationDate, terminationTiming, type TerminationReviewRow } from "@/lib/payroll-terminations"
 
 export const runtime = "nodejs"
 
@@ -19,13 +19,13 @@ export async function GET() {
       .limit(200),
     service
       .from("staff")
-      .select("id, first_name, last_name, agency_id, employment_status, status_change_date")
-      .eq("employment_status", "terminated"),
+      .select("id, first_name, last_name, agency_id, is_active, employment_status, status_change_date")
+      .not("status_change_date", "is", null),
   ])
   if (periodsRes.error) return NextResponse.json({ error: periodsRes.error.message }, { status: 500 })
   if (staffRes.error) return NextResponse.json({ error: staffRes.error.message }, { status: 500 })
 
-  const terminated = staffRes.data ?? []
+  const terminated = (staffRes.data ?? []).filter((s) => terminationDate(s) !== null)
   const byId = new Map(terminated.map((s) => [s.id, s]))
   const fullName = (s: { first_name?: string | null; last_name?: string | null }) =>
     `${s.first_name ?? ""} ${s.last_name ?? ""}`.replace(/\s+/g, " ").trim() || "Colaborador"

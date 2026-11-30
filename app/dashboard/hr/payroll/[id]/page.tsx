@@ -20,7 +20,7 @@ import {
   todayInMexico,
 } from "@/components/hr/payroll-reconciliation"
 import { TerminationAlert } from "@/components/hr/payroll-terminations"
-import type { TerminationStaffLike } from "@/lib/payroll-terminations"
+import { formatDay, terminationTiming, type TerminationStaffLike } from "@/lib/payroll-terminations"
 import { Textarea } from "@/components/ui/textarea"
 import { logPayrollHistory } from "@/lib/payroll-history"
 import { usePermissions } from "@/components/dashboard/permissions-provider"
@@ -530,7 +530,11 @@ export default function PayrollDetailPage({
             Object.fromEntries(
               (staffRows || []).map((r: any) => [
                 r.id,
-                { employment_status: r.employment_status, status_change_date: r.status_change_date },
+                {
+                  is_active: r.is_active,
+                  employment_status: r.employment_status,
+                  status_change_date: r.status_change_date,
+                },
               ]),
             ),
           )
@@ -976,8 +980,54 @@ export default function PayrollDetailPage({
     try {
       // Recalculate all entries with configured tax rates
       const totalTaxRate = (payrollConfig.taxRate + payrollConfig.imssRate + payrollConfig.isrRate) / 100
-      
-      const updatedEntries = entries.map(entry => {
+
+      // Se toma la fecha de baja vigente de cada colaborador: las bajas
+      // anteriores al inicio se excluyen y las que caen dentro del periodo se
+      // incluyen (con prorrateo) y se avisan para que finanzas revise el monto.
+      const staffIds = entries.map((e) => e.staff_id)
+      const { data: currentStaff, error: staffError } = staffIds.length
+        ? await supabase
+            .from("staff")
+            .select("id, is_active, employment_status, status_change_date, hire_date")
+            .in("id", staffIds)
+        : { data: [], error: null }
+      if (staffError) throw staffError
+      const currentById = new Map((currentStaff || []).map((s: any) => [s.id, s]))
+
+      const excluded: string[] = []
+      const withinPeriod: string[] = []
+      const eligibleEntries = entries.flatMap((entry) => {
+        const current = currentById.get(entry.staff_id)
+        const staff = current
+          ? {
+              ...entry.staff,
+              is_active: current.is_active,
+              employment_status: current.employment_status,
+              status_change_date: current.status_change_date,
+              hire_date: current.hire_date,
+            }
+          : entry.staff
+        const timing = terminationTiming(staff, period.start_date, period.end_date)
+        const label = `${staff.first_name} ${staff.last_name} (baja ${formatDay(staff.status_change_date)})`
+        if (timing === "before") {
+          excluded.push(label)
+          return []
+        }
+        if (timing === "within") withinPeriod.push(label)
+        return [{ ...entry, staff }]
+      })
+
+      setStaffStatusById((prev) => ({
+        ...prev,
+        ...Object.fromEntries(
+          (currentStaff || []).map((s: any) => [
+            s.id,
+            { is_active: s.is_active, employment_status: s.employment_status, status_change_date: s.status_change_date },
+          ]),
+        ),
+      }))
+
+      const updatedEntries = eligibleEntries.map(entry => {
         const baseSalary = calculateBaseSalary(entry.staff, period.period_type, period.start_date, period.end_date)
         const grossPay = baseSalary + entry.bonuses + entry.commissions + entry.finiquito
         const taxes = grossPay * totalTaxRate
@@ -1049,6 +1099,12 @@ export default function PayrollDetailPage({
       setModifyMode(false)
 
       toast.success("Nómina calculada exitosamente")
+      if (excluded.length > 0) {
+        toast.warning(`Se excluyeron por baja anterior al periodo: ${excluded.join(", ")}`, { duration: 10000 })
+      }
+      if (withinPeriod.length > 0) {
+        toast.warning(`Baja dentro del periodo, revisa el monto: ${withinPeriod.join(", ")}`, { duration: 10000 })
+      }
       logPayrollHistory(
         supabase,
         period.id,
@@ -1061,6 +1117,12 @@ export default function PayrollDetailPage({
             { field: "Total neto", from: money(period.total_net), to: money(totalNet) },
             ...(period.status !== nextStatus
               ? [{ field: "Estado", from: statusLabel(period.status), to: statusLabel(nextStatus) }]
+              : []),
+            ...(excluded.length > 0
+              ? [{ field: "Excluidos por baja anterior al periodo", from: "", to: excluded.join(", ") }]
+              : []),
+            ...(withinPeriod.length > 0
+              ? [{ field: "Bajas dentro del periodo (revisar monto)", from: "", to: withinPeriod.join(", ") }]
               : []),
           ],
         },

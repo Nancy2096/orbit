@@ -17,21 +17,32 @@ export interface TerminationReviewRow {
 }
 
 export interface TerminationStaffLike {
+  is_active?: boolean | null
   employment_status?: string | null
   status_change_date?: string | null
 }
 
-// "before": la baja es anterior al inicio del periodo (no debió pagarse).
-// "within": la baja cae dentro del periodo (sueldo proporcional / finiquito).
+// status_change_date solo es fecha de baja cuando la persona no está activa;
+// en activos se limpia al reactivar.
+export function terminationDate(staff: TerminationStaffLike | null | undefined): string | null {
+  if (!staff?.status_change_date) return null
+  const isOut = staff.employment_status === "terminated" || staff.is_active === false
+  return isOut ? String(staff.status_change_date).slice(0, 10) : null
+}
+
+// Se decide solo por la fecha de baja frente al periodo:
+// "before": baja anterior al inicio (no se incluye al calcular).
+// "within": baja desde el inicio y anterior al fin (se incluye con aviso).
+// Una baja el último día o después del periodo no genera aviso.
 export function terminationTiming(
   staff: TerminationStaffLike | null | undefined,
   startDate: string,
   endDate: string,
 ): TerminationTiming | null {
-  if (!staff || staff.employment_status !== "terminated" || !staff.status_change_date) return null
-  const date = String(staff.status_change_date).slice(0, 10)
+  const date = terminationDate(staff)
+  if (!date) return null
   if (date < startDate) return "before"
-  if (date <= endDate) return "within"
+  if (date < endDate) return "within"
   return null
 }
 
