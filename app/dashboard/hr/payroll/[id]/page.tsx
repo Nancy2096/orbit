@@ -16,8 +16,11 @@ import {
   ReconciliationBadge,
   ReasonDialog,
   PayrollAuditLog,
+  PeriodPaymentDateDialog,
   todayInMexico,
 } from "@/components/hr/payroll-reconciliation"
+import { TerminationAlert } from "@/components/hr/payroll-terminations"
+import { formatDay, terminationTiming, type TerminationStaffLike } from "@/lib/payroll-terminations"
 import { Textarea } from "@/components/ui/textarea"
 import { logPayrollHistory } from "@/lib/payroll-history"
 import { usePermissions } from "@/components/dashboard/permissions-provider"
@@ -292,6 +295,8 @@ export default function PayrollDetailPage({
   const [pendingDate, setPendingDate] = useState<{ staffId: string; date: string } | null>(null)
   const [cancelStaffId, setCancelStaffId] = useState<string | null>(null)
   const [savingDateStaffId, setSavingDateStaffId] = useState<string | null>(null)
+  const [staffStatusById, setStaffStatusById] = useState<Record<string, TerminationStaffLike>>({})
+  const [periodDateOpen, setPeriodDateOpen] = useState(false)
   const recon = usePayrollReconciliation(
     resolvedParams.id,
     period?.status === "paid" || period?.status === "cancelled",
@@ -517,10 +522,22 @@ export default function PayrollDetailPage({
           const { data: staffRows } = await supabase
             .from("staff")
             .select(
-              "id, payroll_bank_name, payroll_payment_currency_id, payroll_exchange_rate, currency_id, is_active, hire_date, status_change_date",
+              "id, payroll_bank_name, payroll_payment_currency_id, payroll_exchange_rate, currency_id, is_active, hire_date, status_change_date, employment_status",
             )
             .in("id", snapshotStaffIds)
           const staffById = new Map((staffRows || []).map((r: any) => [r.id, r]))
+          setStaffStatusById(
+            Object.fromEntries(
+              (staffRows || []).map((r: any) => [
+                r.id,
+                {
+                  is_active: r.is_active,
+                  employment_status: r.employment_status,
+                  status_change_date: r.status_change_date,
+                },
+              ]),
+            ),
+          )
 
           // Una nómina pagada queda congelada. Una por realizar (calculada o
           // aprobada) toma la moneda vigente de Sueldos y salarios y omite al
@@ -791,7 +808,7 @@ export default function PayrollDetailPage({
         const baseSalary = calculateBaseSalary(staff, periodData.period_type, periodData.start_date, periodData.end_date)
         const bonuses = bonusesByStaff[staff.id] || 0
         const commissions = commissionsByStaff[staff.id] || 0
-        // Finiquito pendiente de la baja (último pago). Se liquida una sola vez.
+        // Finiquito pendiente de la baja (��ltimo pago). Se liquida una sola vez.
         const finiquito =
           staff.employment_status === "terminated" && !staff.finiquito_paid_at
             ? Number(staff.finiquito || 0)
@@ -963,8 +980,54 @@ export default function PayrollDetailPage({
     try {
       // Recalculate all entries with configured tax rates
       const totalTaxRate = (payrollConfig.taxRate + payrollConfig.imssRate + payrollConfig.isrRate) / 100
-      
-      const updatedEntries = entries.map(entry => {
+
+      // Se toma la fecha de baja vigente de cada colaborador: las bajas
+      // anteriores al inicio se excluyen y las que caen dentro del periodo se
+      // incluyen (con prorrateo) y se avisan para que finanzas revise el monto.
+      const staffIds = entries.map((e) => e.staff_id)
+      const { data: currentStaff, error: staffError } = staffIds.length
+        ? await supabase
+            .from("staff")
+            .select("id, is_active, employment_status, status_change_date, hire_date")
+            .in("id", staffIds)
+        : { data: [], error: null }
+      if (staffError) throw staffError
+      const currentById = new Map((currentStaff || []).map((s: any) => [s.id, s]))
+
+      const excluded: string[] = []
+      const withinPeriod: string[] = []
+      const eligibleEntries = entries.flatMap((entry) => {
+        const current = currentById.get(entry.staff_id)
+        const staff = current
+          ? {
+              ...entry.staff,
+              is_active: current.is_active,
+              employment_status: current.employment_status,
+              status_change_date: current.status_change_date,
+              hire_date: current.hire_date,
+            }
+          : entry.staff
+        const timing = terminationTiming(staff, period.start_date, period.end_date)
+        const label = `${staff.first_name} ${staff.last_name} (baja ${formatDay(staff.status_change_date)})`
+        if (timing === "before") {
+          excluded.push(label)
+          return []
+        }
+        if (timing === "within") withinPeriod.push(label)
+        return [{ ...entry, staff }]
+      })
+
+      setStaffStatusById((prev) => ({
+        ...prev,
+        ...Object.fromEntries(
+          (currentStaff || []).map((s: any) => [
+            s.id,
+            { is_active: s.is_active, employment_status: s.employment_status, status_change_date: s.status_change_date },
+          ]),
+        ),
+      }))
+
+      const updatedEntries = eligibleEntries.map(entry => {
         const baseSalary = calculateBaseSalary(entry.staff, period.period_type, period.start_date, period.end_date)
         const grossPay = baseSalary + entry.bonuses + entry.commissions + entry.finiquito
         const taxes = grossPay * totalTaxRate
@@ -1036,6 +1099,12 @@ export default function PayrollDetailPage({
       setModifyMode(false)
 
       toast.success("Nómina calculada exitosamente")
+      if (excluded.length > 0) {
+        toast.warning(`Se excluyeron por baja anterior al periodo: ${excluded.join(", ")}`, { duration: 10000 })
+      }
+      if (withinPeriod.length > 0) {
+        toast.warning(`Baja dentro del periodo, revisa el monto: ${withinPeriod.join(", ")}`, { duration: 10000 })
+      }
       logPayrollHistory(
         supabase,
         period.id,
@@ -1048,6 +1117,12 @@ export default function PayrollDetailPage({
             { field: "Total neto", from: money(period.total_net), to: money(totalNet) },
             ...(period.status !== nextStatus
               ? [{ field: "Estado", from: statusLabel(period.status), to: statusLabel(nextStatus) }]
+              : []),
+            ...(excluded.length > 0
+              ? [{ field: "Excluidos por baja anterior al periodo", from: "", to: excluded.join(", ") }]
+              : []),
+            ...(withinPeriod.length > 0
+              ? [{ field: "Bajas dentro del periodo (revisar monto)", from: "", to: withinPeriod.join(", ") }]
               : []),
           ],
         },
@@ -2233,6 +2308,13 @@ export default function PayrollDetailPage({
         </div>
       </div>
 
+      <TerminationAlert
+        startDate={period.start_date}
+        endDate={period.end_date}
+        statusById={staffStatusById}
+        entries={entries.filter((e) => !e.payment_cancelled) as any}
+      />
+
       <Dialog open={usdCorrectionOpen} onOpenChange={(open) => !savingUsdCorrection && setUsdCorrectionOpen(open)}>
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
@@ -2718,6 +2800,28 @@ export default function PayrollDetailPage({
           activeStaffIds={entries.filter((e) => !e.payment_cancelled).map((e) => e.staff_id)}
           onChanged={refreshAfterReconChange}
         />
+      )}
+
+      {isPaid && reconData?.legacy && (reconData.permissions.editPaymentDate || reconData.permissions.editPaid) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium">Fecha de pago de la nómina</p>
+            <p className="text-sm text-muted-foreground">
+              {period.payment_date ? formatDate(period.payment_date) : "Sin fecha registrada"}
+            </p>
+          </div>
+          <Button variant="outline" onClick={() => setPeriodDateOpen(true)}>
+            Corregir fecha de pago
+          </Button>
+          <PeriodPaymentDateDialog
+            key={period.payment_date ?? "none"}
+            periodId={period.id}
+            currentDate={period.payment_date ?? null}
+            open={periodDateOpen}
+            onOpenChange={setPeriodDateOpen}
+            onChanged={refreshAfterReconChange}
+          />
+        </div>
       )}
 
       {reconData && reconData.audit.length > 0 && (

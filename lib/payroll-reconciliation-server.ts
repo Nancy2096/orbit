@@ -44,11 +44,16 @@ export async function getPayrollActor(): Promise<PayrollActor | null> {
 }
 
 export async function getPaidPayrollPermissions(service: Service, userId: string) {
-  const [edit, cancel] = await Promise.all([
+  const [edit, editDate, cancel] = await Promise.all([
     service.rpc("can_manage_paid_payroll", { p_user: userId, p_key: "payroll.edit_paid" }),
+    service.rpc("can_manage_paid_payroll", { p_user: userId, p_key: "payroll.edit_payment_date" }),
     service.rpc("can_manage_paid_payroll", { p_user: userId, p_key: "payroll.cancel" }),
   ])
-  return { editPaid: edit.data === true, cancel: cancel.data === true }
+  return {
+    editPaid: edit.data === true,
+    editPaymentDate: editDate.data === true || edit.data === true,
+    cancel: cancel.data === true,
+  }
 }
 
 export interface SnapshotEntry {
