@@ -697,7 +697,7 @@ export default function PayrollDetailPage({
             .in("status", ["approved", "paid"]),
           supabase
             .from("commissions")
-            .select("id, staff_id, commission_type, description, base_amount, commission_percentage, commission_amount, status, period_date, created_at, paid_at")
+            .select("id, staff_id, commission_type, description, base_amount, commission_percentage, commission_amount, currency_id, status, period_date, created_at, paid_at")
             .in("staff_id", staffIds)
             .in("status", ["approved", "paid"]),
           // Préstamos vigentes (activos/aprobados) con saldo pendiente.
@@ -810,8 +810,8 @@ export default function PayrollDetailPage({
             ? monthlyPayingPeriod && inMonth(c.period_date, c.created_at)
             : inPeriod(c.period_date, c.created_at)
           if (!include) continue
-          commissionsByStaff[c.staff_id] =
-            (commissionsByStaff[c.staff_id] || 0) + Number(c.commission_amount || 0)
+          const commConv = toMxn(c.staff_id, c.commission_amount, c.currency_id)
+          commissionsByStaff[c.staff_id] = (commissionsByStaff[c.staff_id] || 0) + commConv.mxn
           if (!commissionItemsByStaff[c.staff_id]) commissionItemsByStaff[c.staff_id] = []
           commissionItemsByStaff[c.staff_id].push({
             id: c.id,
@@ -819,10 +819,11 @@ export default function PayrollDetailPage({
             description: c.description,
             base_amount: c.base_amount != null ? Number(c.base_amount) : null,
             commission_percentage: c.commission_percentage != null ? Number(c.commission_percentage) : null,
-            commission_amount: Number(c.commission_amount || 0),
+            commission_amount: commConv.mxn,
             period_date: c.period_date,
             created_at: c.created_at,
             status: c.status,
+            ...conversionFields(commConv),
           })
         }
 
