@@ -70,7 +70,7 @@ import {
 import { toast } from "sonner"
 import * as XLSX from "xlsx"
 import { snapToPayday } from "@/lib/loan-schedule"
-import { convertItemToMxn, loanStartedByPeriodEnd } from "@/lib/payroll-item-currency"
+import { convertItemToMxn, loanDueInPeriod, loanStartedByPeriodEnd } from "@/lib/payroll-item-currency"
 import { PayrollPreviewDiff } from "@/components/hr/payroll-preview-diff"
 
 interface PayrollPeriod {
@@ -708,7 +708,7 @@ export default function PayrollDetailPage({
           supabase
             .from("loans")
             .select(
-              "id, staff_id, loan_number, loan_type, payment_amount, number_of_payments, payments_made, amount_paid, remaining_balance, status, start_date",
+              "id, staff_id, loan_number, loan_type, payment_amount, number_of_payments, payments_made, amount_paid, remaining_balance, status, start_date, payment_frequency",
             )
             .in("staff_id", staffIds)
             .in("status", ["active", "approved"]),
@@ -833,6 +833,7 @@ export default function PayrollDetailPage({
 
         for (const l of loansRes.data || []) {
           if (!loanStartedByPeriodEnd(l.start_date, end)) continue
+          if (!loanDueInPeriod(l.payment_frequency, periodData.period_type, start)) continue
           const remaining = Number(l.remaining_balance ?? 0)
           if (remaining <= 0) continue
           // La parcialidad a descontar; nunca más que el saldo restante.

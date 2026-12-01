@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx"
 import type { createClient } from "@/lib/supabase/client"
 import { isActiveDuringPeriod } from "@/lib/payroll-currency"
-import { convertItemToMxn, loanStartedByPeriodEnd } from "@/lib/payroll-item-currency"
+import { convertItemToMxn, loanDueInPeriod, loanStartedByPeriodEnd } from "@/lib/payroll-item-currency"
 
 type SupabaseClient = ReturnType<typeof createClient>
 
@@ -292,7 +292,7 @@ export async function computePayrollEntries(
         .in("status", ["approved", "paid"]),
       supabase
         .from("loans")
-        .select("staff_id, payment_amount, remaining_balance, status, start_date")
+        .select("staff_id, payment_amount, remaining_balance, status, start_date, payment_frequency")
         .in("staff_id", staffIds)
         .in("status", ["active", "approved"]),
       supabase.from("currencies").select("id, code"),
@@ -340,6 +340,7 @@ export async function computePayrollEntries(
     }
     for (const l of loansRes.data || []) {
       if (!loanStartedByPeriodEnd(l.start_date, end)) continue
+      if (!loanDueInPeriod(l.payment_frequency, period.period_type, start)) continue
       const remaining = Number(l.remaining_balance ?? 0)
       if (remaining <= 0) continue
       const amount = Math.min(Number(l.payment_amount || 0), remaining)
