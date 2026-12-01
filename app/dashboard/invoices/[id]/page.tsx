@@ -350,7 +350,12 @@ export default function InvoiceDetailPage() {
   }
 
   const generatePaymentNumber = async () => {
-    const { data, error } = await supabase.rpc("next_payment_folio")
+    const agencyId = invoice?.agency?.id
+    if (!agencyId) {
+      toast.error("La factura no tiene una agencia asociada")
+      return null
+    }
+    const { data, error } = await supabase.rpc("next_payment_folio", { p_agency_id: agencyId })
     if (error || !data) {
       toast.error("No se pudo generar el folio del pago")
       return null

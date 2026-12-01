@@ -459,7 +459,7 @@ if (agencyId) {
       return { error: { message: "La factura no tiene una agencia asociada" } }
     }
 
-    const { data: paymentNumber, error: folioError } = await supabase.rpc("next_payment_folio")
+    const { data: paymentNumber, error: folioError } = await supabase.rpc("next_payment_folio", { p_agency_id: agencyId })
     if (folioError || !paymentNumber) {
       return { error: { message: "No se pudo generar el folio del pago" } }
     }

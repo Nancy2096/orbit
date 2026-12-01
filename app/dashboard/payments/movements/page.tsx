@@ -93,6 +93,7 @@ interface Movement {
   source: "bank" | "payment" | "equity"
   deletable: boolean
   payrollPeriodId?: string | null
+  agencyName?: string | null
 }
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -194,7 +195,7 @@ function MovementsContent() {
       supabase
         .from("payments")
         .select(
-          "id, bank_account_id, amount, payment_date, reference_number, payment_number, notes, invoice:invoices(invoice_number)",
+          "id, bank_account_id, amount, payment_date, reference_number, payment_number, notes, invoice:invoices(invoice_number), agency:agencies(name)",
         )
         .eq("status", "completed")
         .in("bank_account_id", accountIds),
@@ -226,7 +227,9 @@ function MovementsContent() {
     const paymentMovs: Movement[] = ((payRes.data as Record<string, unknown>[]) || []).map((p) => {
       const invoice = Array.isArray(p.invoice) ? p.invoice[0] : p.invoice
       const invoiceNumber = (invoice as { invoice_number?: string } | undefined)?.invoice_number
+      const agency = Array.isArray(p.agency) ? p.agency[0] : p.agency
       return {
+        agencyName: (agency as { name?: string } | undefined)?.name ?? null,
         id: `pay-${p.id as string}`,
         bank_account_id: p.bank_account_id as string,
         movement_type: "ingreso",
@@ -483,8 +486,20 @@ function MovementsContent() {
       key: "reference",
       label: "Referencia",
       width: 160,
-      fullText: (m) => m.reference,
-      cell: (m) => m.reference || <span className="text-muted-foreground">—</span>,
+      fullText: (m) =>
+        selectedAccountId === "all" && m.source === "payment" && m.agencyName
+          ? `${m.reference ?? ""} · ${m.agencyName}`
+          : m.reference,
+      cell: (m) => {
+        if (!m.reference) return <span className="text-muted-foreground">—</span>
+        if (selectedAccountId !== "all" || m.source !== "payment" || !m.agencyName) return m.reference
+        return (
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate">{m.reference}</span>
+            <span className="truncate text-xs text-muted-foreground">{m.agencyName}</span>
+          </div>
+        )
+      },
     },
   ]
   const movementVisibility = useColumnVisibility("bank-movements", movementColumns)
