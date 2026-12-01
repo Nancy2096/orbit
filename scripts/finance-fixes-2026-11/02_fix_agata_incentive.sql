@@ -27,32 +27,22 @@ end $$;
 create table fix_backup.agata_incentive as
   select * from incentives where incentive_number = 'INC-2026-0001';
 
+-- finance_history no acepta incentivos; el registro queda en incentives.notes
+-- (se conserva lo que ya tenga) y el estado previo completo en fix_backup.agata_incentive.
 update incentives set amount = 5000.00,
   currency_id = (select id from currencies where code = 'MXN'),
+  notes = concat_ws(E'\n', nullif(btrim(notes), ''),
+    'Corrección 30/11/2026: monto capturado como USD 246.30 por error de moneda; el monto correcto es MXN 5,000.00. Autorizado por finanzas, aplicado por Nancy Hernandez.'),
   updated_at = now()
 where incentive_number = 'INC-2026-0001';
 
-insert into finance_history (entity_type, entity_id, action, description, details)
-select 'incentive', id, 'edited',
-  'Corrección: monto capturado en USD era la conversión de MXN 5,000.00 a 20.30',
-  jsonb_build_object('changes', jsonb_build_array(
-    jsonb_build_object('field', 'amount', 'from', '246.30', 'to', '5000.00'),
-    jsonb_build_object('field', 'currency', 'from', 'USD', 'to', 'MXN')),
-    'approved_by', 'finanzas')
-from incentives where incentive_number = 'INC-2026-0001';
-
-select i.incentive_number, i.amount, c.code from incentives i
+select i.incentive_number, i.amount, c.code, i.notes from incentives i
 join currencies c on c.id = i.currency_id where i.incentive_number = 'INC-2026-0001';
 commit;
 
 -- ── REVERSIÓN ───────────────────────────────────────────────────────────────
 -- begin;
--- update incentives i set amount = b.amount, currency_id = b.currency_id, updated_at = now()
+-- update incentives i set amount = b.amount, currency_id = b.currency_id,
+--   notes = b.notes, updated_at = now()
 -- from fix_backup.agata_incentive b where i.id = b.id;
--- insert into finance_history (entity_type, entity_id, action, description, details)
--- select 'incentive', id, 'edited', 'Reversión de la corrección MXN 5,000.00',
---   jsonb_build_object('changes', jsonb_build_array(
---     jsonb_build_object('field', 'amount', 'from', '5000.00', 'to', '246.30'),
---     jsonb_build_object('field', 'currency', 'from', 'MXN', 'to', 'USD')))
--- from fix_backup.agata_incentive;
 -- commit;
