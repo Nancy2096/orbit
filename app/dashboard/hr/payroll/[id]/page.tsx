@@ -68,6 +68,8 @@ import {
 import { toast } from "sonner"
 import * as XLSX from "xlsx"
 import { snapToPayday } from "@/lib/loan-schedule"
+import { convertItemToMxn, loanStartedByPeriodEnd } from "@/lib/payroll-item-currency"
+import { PayrollPreviewDiff } from "@/components/hr/payroll-preview-diff"
 
 interface PayrollPeriod {
   id: string
@@ -170,6 +172,7 @@ interface LoanDeductionItem {
   amount_paid: number
   number_of_payments: number
   payments_made: number
+  start_date?: string | null
 }
 
 interface BonusItem {
@@ -185,6 +188,12 @@ interface BonusItem {
   source?: "bonus" | "incentive"
   has_receipt?: boolean
   incentive_number?: string | null
+  // amount siempre está en MXN. Si el concepto se capturó en otra moneda se
+  // guarda el monto original, su moneda y el tipo de cambio usado.
+  original_amount?: number
+  currency_code?: string
+  exchange_rate?: number | null
+  missing_rate?: boolean
 }
 
 interface PayrollEntry {
@@ -242,10 +251,15 @@ export default function PayrollDetailPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>
-  searchParams: Promise<{ download?: string }>
+  searchParams: Promise<{ download?: string; vista?: string }>
 }) {
   const resolvedParams = use(params)
-  const autoDownload = use(searchParams).download === "xls"
+  const resolvedSearch = use(searchParams)
+  const autoDownload = resolvedSearch.download === "xls"
+  // ?vista=previa: recalcula en pantalla con el código actual, sin guardar, y
+  // lo compara contra el cálculo guardado. Solo para nóminas no pagadas.
+  const previewRequested = resolvedSearch.vista === "previa"
+  const [savedSnapshot, setSavedSnapshot] = useState<PayrollEntry[] | null>(null)
   const router = useRouter()
   const supabase = createClient()
   // Solo super administrador y director general pueden aprobar nóminas.
@@ -511,7 +525,10 @@ export default function PayrollDetailPage({
       // comisiones, bonos, etc.). No se reconstruye con datos actuales para que
       // el pasado no refleje altas de personal ni comisiones nuevas.
       const snapshot = periodData.entries_snapshot as PayrollEntry[] | null
-      if (periodData.status !== "draft" && Array.isArray(snapshot) && snapshot.length > 0) {
+      const livePreview =
+        previewRequested && (periodData.status === "calculating" || periodData.status === "approved")
+      setSavedSnapshot(livePreview && Array.isArray(snapshot) ? snapshot : null)
+      if (!livePreview && periodData.status !== "draft" && Array.isArray(snapshot) && snapshot.length > 0) {
         // Los snapshots antiguos pueden no incluir payroll_bank_name (Banco
         // Origen). Es un dato informativo, así que lo completamos con el valor
         // actual del staff sin alterar los montos del snapshot.
@@ -672,31 +689,55 @@ export default function PayrollDetailPage({
       const isPaidPeriod = periodData.status === "paid"
 
       if (staffIds.length > 0) {
-        const [bonusesRes, commissionsRes, loansRes, incentivesRes] = await Promise.all([
+        const [bonusesRes, commissionsRes, loansRes, incentivesRes, currenciesRes] = await Promise.all([
           supabase
             .from("bonuses")
-            .select("id, staff_id, amount, bonus_type, description, benefit_type, status, effective_date, created_at, paid_at")
+            .select("id, staff_id, amount, currency_id, bonus_type, description, benefit_type, status, effective_date, created_at, paid_at")
             .in("staff_id", staffIds)
             .in("status", ["approved", "paid"]),
           supabase
             .from("commissions")
-            .select("id, staff_id, commission_type, description, base_amount, commission_percentage, commission_amount, status, period_date, created_at, paid_at")
+            .select("id, staff_id, commission_type, description, base_amount, commission_percentage, commission_amount, currency_id, status, period_date, created_at, paid_at")
             .in("staff_id", staffIds)
             .in("status", ["approved", "paid"]),
           // Préstamos vigentes (activos/aprobados) con saldo pendiente.
           supabase
             .from("loans")
             .select(
-              "id, staff_id, loan_number, loan_type, payment_amount, number_of_payments, payments_made, amount_paid, remaining_balance, status",
+              "id, staff_id, loan_number, loan_type, payment_amount, number_of_payments, payments_made, amount_paid, remaining_balance, status, start_date",
             )
             .in("staff_id", staffIds)
             .in("status", ["active", "approved"]),
           supabase
             .from("incentives")
-            .select("id, staff_id, incentive_number, incentive_type, amount, description, status, pay_in_payroll_date, approved_at, receipt_pathname, payroll_period_id")
+            .select("id, staff_id, incentive_number, incentive_type, amount, currency_id, description, status, pay_in_payroll_date, approved_at, receipt_pathname, payroll_period_id")
             .in("staff_id", staffIds)
             .in("status", ["approved", "paid"]),
+          supabase.from("currencies").select("id, code"),
         ])
+
+        const codeByCurrencyId = new Map(
+          (currenciesRes.data || []).map((c: { id: string; code: string }) => [c.id, c.code]),
+        )
+        const staffById = new Map((staffData || []).map((s) => [s.id, s]))
+        const toMxn = (staffId: string, amount: unknown, currencyId: string | null | undefined) => {
+          const s = staffById.get(staffId)
+          return convertItemToMxn(
+            amount as number,
+            currencyId ? codeByCurrencyId.get(currencyId) : "MXN",
+            s?.payroll_payment_currency_id ? codeByCurrencyId.get(s.payroll_payment_currency_id) : "MXN",
+            s?.payroll_exchange_rate,
+          )
+        }
+        const conversionFields = (conv: ReturnType<typeof convertItemToMxn>) =>
+          conv.code === "MXN"
+            ? {}
+            : {
+                original_amount: conv.original,
+                currency_code: conv.code,
+                exchange_rate: conv.rate,
+                missing_rate: conv.missingRate,
+              }
 
         // Incentivos: cuentan en el periodo de "Pagar en la nómina de" en cuanto
         // se aprueban (aunque no tengan comprobante). Una vez pagados quedan
@@ -706,7 +747,8 @@ export default function PayrollDetailPage({
           const pendingHere =
             !isPaidPeriod && inc.status === "approved" && inPeriod(inc.pay_in_payroll_date, inc.approved_at)
           if (!paidHere && !pendingHere) continue
-          const amount = Number(inc.amount || 0)
+          const conv = toMxn(inc.staff_id, inc.amount, inc.currency_id)
+          const amount = conv.mxn
           bonusesByStaff[inc.staff_id] = (bonusesByStaff[inc.staff_id] || 0) + amount
           if (!bonusItemsByStaff[inc.staff_id]) bonusItemsByStaff[inc.staff_id] = []
           bonusItemsByStaff[inc.staff_id].push({
@@ -720,6 +762,7 @@ export default function PayrollDetailPage({
             source: "incentive",
             has_receipt: !!inc.receipt_pathname,
             incentive_number: inc.incentive_number ?? null,
+            ...conversionFields(conv),
           })
         }
 
@@ -733,16 +776,18 @@ export default function PayrollDetailPage({
           if (isPaidPeriod && b.status !== "paid") continue
           const include = inPeriod(b.effective_date, b.created_at)
           if (!include) continue
-          bonusesByStaff[b.staff_id] = (bonusesByStaff[b.staff_id] || 0) + Number(b.amount || 0)
+          const conv = toMxn(b.staff_id, b.amount, b.currency_id)
+          bonusesByStaff[b.staff_id] = (bonusesByStaff[b.staff_id] || 0) + conv.mxn
           if (!bonusItemsByStaff[b.staff_id]) bonusItemsByStaff[b.staff_id] = []
           bonusItemsByStaff[b.staff_id].push({
             id: b.id,
-            amount: Number(b.amount || 0),
+            amount: conv.mxn,
             status: b.status,
             bonus_type: b.bonus_type ?? null,
             description: b.description ?? null,
             effective_date: b.effective_date ?? null,
             created_at: b.created_at ?? null,
+            ...conversionFields(conv),
           })
         }
         for (const c of commissionsRes.data || []) {
@@ -765,8 +810,8 @@ export default function PayrollDetailPage({
             ? monthlyPayingPeriod && inMonth(c.period_date, c.created_at)
             : inPeriod(c.period_date, c.created_at)
           if (!include) continue
-          commissionsByStaff[c.staff_id] =
-            (commissionsByStaff[c.staff_id] || 0) + Number(c.commission_amount || 0)
+          const commConv = toMxn(c.staff_id, c.commission_amount, c.currency_id)
+          commissionsByStaff[c.staff_id] = (commissionsByStaff[c.staff_id] || 0) + commConv.mxn
           if (!commissionItemsByStaff[c.staff_id]) commissionItemsByStaff[c.staff_id] = []
           commissionItemsByStaff[c.staff_id].push({
             id: c.id,
@@ -774,14 +819,16 @@ export default function PayrollDetailPage({
             description: c.description,
             base_amount: c.base_amount != null ? Number(c.base_amount) : null,
             commission_percentage: c.commission_percentage != null ? Number(c.commission_percentage) : null,
-            commission_amount: Number(c.commission_amount || 0),
+            commission_amount: commConv.mxn,
             period_date: c.period_date,
             created_at: c.created_at,
             status: c.status,
+            ...conversionFields(commConv),
           })
         }
 
         for (const l of loansRes.data || []) {
+          if (!loanStartedByPeriodEnd(l.start_date, end)) continue
           const remaining = Number(l.remaining_balance ?? 0)
           if (remaining <= 0) continue
           // La parcialidad a descontar; nunca más que el saldo restante.
@@ -799,6 +846,7 @@ export default function PayrollDetailPage({
             amount_paid: Number(l.amount_paid || 0),
             number_of_payments: Number(l.number_of_payments || 0),
             payments_made: Number(l.payments_made || 0),
+            start_date: l.start_date ?? null,
           })
         }
       }
@@ -1979,6 +2027,10 @@ export default function PayrollDetailPage({
                   ? [b.incentive_number, b.description].filter(Boolean).join(" - ")
                   : b.description || "",
               Monto: b.amount,
+              "Monto original":
+                b.currency_code && b.currency_code !== "MXN"
+                  ? `${b.currency_code} ${(b.original_amount ?? 0).toFixed(2)}`
+                  : "",
               Estado: b.status === "paid" ? "Pagado" : "Aprobado",
               Fecha: fmtDay(b.effective_date || b.created_at),
             })
@@ -2140,7 +2192,9 @@ export default function PayrollDetailPage({
   const isApproved = period.status === "approved"
   const isPaid = period.status === "paid"
   // Estados en los que la nómina puede modificarse (con modo modificación).
-  const isModifiable = isCalculated || isApproved
+  // En la vista previa no se puede modificar, recalcular, aprobar ni pagar.
+  const isLivePreview = previewRequested && (isCalculated || isApproved)
+  const isModifiable = (isCalculated || isApproved) && !isLivePreview
   const canEdit = period.status === "draft" || (isModifiable && modifyMode)
   const reconData = recon.data
   const showRecon = isPaid && !!reconData && !reconData.legacy
@@ -2307,6 +2361,24 @@ export default function PayrollDetailPage({
           )}
         </div>
       </div>
+
+      {isLivePreview && (
+        <div className="flex flex-col gap-4">
+          <div
+            role="status"
+            className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
+          >
+            <p className="text-pretty">
+              Vista previa: los montos se recalculan con las reglas actuales y no se guarda nada. Para aplicarlos, sal
+              de la vista previa y usa Modificar → Recalcular.
+            </p>
+            <Button variant="outline" size="sm" asChild>
+              <Link href={`/dashboard/hr/payroll/${resolvedParams.id}`}>Salir de la vista previa</Link>
+            </Button>
+          </div>
+          {savedSnapshot && <PayrollPreviewDiff saved={savedSnapshot} preview={entries} />}
+        </div>
+      )}
 
       <TerminationAlert
         startDate={period.start_date}
@@ -2619,6 +2691,20 @@ export default function PayrollDetailPage({
                           </span>
                         ) : null
                       })()}
+                      {(entry.bonusItems || [])
+                        .filter((b) => b.currency_code && b.currency_code !== "MXN")
+                        .map((b) => {
+                          const original = `${b.currency_code} ${(b.original_amount ?? 0).toFixed(2)}`
+                          return b.missing_rate ? (
+                            <span key={b.id} className="block text-xs text-red-600">
+                              {`${original} sin tipo de cambio: no se sumó`}
+                            </span>
+                          ) : (
+                            <span key={b.id} className="block text-xs text-muted-foreground">
+                              {`${original} → ${formatCurrency(b.amount)}`}
+                            </span>
+                          )
+                        })}
                     </TableCell>
                     <TableCell className="text-right text-blue-600">
                       {entry.commissionItems.length > 0 ? (
@@ -2657,6 +2743,8 @@ export default function PayrollDetailPage({
                             {entry.loanItems.length}
                           </Badge>
                         </button>
+                      ) : entry.loanDeductions > 0 ? (
+                        `-${formatCurrency(entry.loanDeductions)}`
                       ) : (
                         <span className="text-muted-foreground">—</span>
                       )}
