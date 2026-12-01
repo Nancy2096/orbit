@@ -23,6 +23,8 @@ import { TerminationAlert } from "@/components/hr/payroll-terminations"
 import { formatDay, terminationTiming, type TerminationStaffLike } from "@/lib/payroll-terminations"
 import { Textarea } from "@/components/ui/textarea"
 import { logPayrollHistory } from "@/lib/payroll-history"
+import { normalizeTaxConfig, saveTaxConfig, sameTaxConfig, totalTaxPercent } from "@/lib/payroll-tax-config"
+import { PayrollTaxRatesSummary } from "@/components/hr/payroll-tax-rates-summary"
 import { usePermissions } from "@/components/dashboard/permissions-provider"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -280,11 +282,13 @@ export default function PayrollDetailPage({
   const [includeGlobalStaff, setIncludeGlobalStaff] = useState(false)
   const [showConfigDialog, setShowConfigDialog] = useState(false)
   const [payrollConfig, setPayrollConfig] = useState({
-    taxRate: 10, // Percentage
-    imssRate: 3, // IMSS percentage
+    taxRate: 0, // Percentage
+    imssRate: 0, // IMSS percentage
     isrRate: 0, // ISR percentage (calculated separately)
     otherDeductions: 0, // Fixed amount
   })
+  const [configReason, setConfigReason] = useState("")
+  const [savingConfig, setSavingConfig] = useState(false)
   // Comprobantes de pago por empleado (staff_id -> { file_path, file_name }).
   const [receipts, setReceipts] = useState<Record<string, { file_path: string; file_name: string | null }>>({})
   // staff_id que está subiendo actualmente su comprobante.
@@ -989,12 +993,27 @@ export default function PayrollDetailPage({
   // (no se reinicia) y quien apruebe vea lo previamente configurado.
   const handleSaveConfig = async () => {
     if (!period) return
+    const savedConfig = normalizeTaxConfig(period.tax_config)
+    if (sameTaxConfig(savedConfig, payrollConfig)) {
+      setShowConfigDialog(false)
+      return
+    }
+    const reason = configReason.trim()
+    if (savedConfig && reason.length < 5) {
+      toast.error("Escribe el motivo del cambio de tasas (mínimo 5 caracteres)")
+      return
+    }
+    setSavingConfig(true)
     try {
-      const { error } = await supabase
-        .from("payroll_periods")
-        .update({ tax_config: payrollConfig })
-        .eq("id", period.id)
-      if (error) throw error
+      const { audited } = await saveTaxConfig(supabase, {
+        periodId: period.id,
+        config: payrollConfig,
+        kind: savedConfig ? "changed" : "inherited",
+        reason: reason || undefined,
+      })
+      if (!audited) {
+        toast.warning("Tasas guardadas, pero falta aplicar la migración de la bitácora detallada")
+      }
       const previousConfig = (period.tax_config ?? {}) as Partial<typeof payrollConfig>
       const configLabels: Record<keyof typeof payrollConfig, string> = {
         taxRate: "Impuesto (%)",
@@ -1011,18 +1030,30 @@ export default function PayrollDetailPage({
         }))
       setPeriod({ ...period, tax_config: payrollConfig })
       setShowConfigDialog(false)
+      setConfigReason("")
       toast.success("Configuración guardada. Recalcula la nómina para aplicar los cambios.")
-      logPayrollHistory(supabase, period.id, "config_updated", "Configuración de impuestos y deducciones actualizada", {
-        changes: configChanges,
-      })
+      logPayrollHistory(
+        supabase,
+        period.id,
+        "config_updated",
+        `Tasas de impuestos actualizadas a ${totalTaxPercent(payrollConfig)}%${reason ? `: ${reason}` : ""}`,
+        { changes: configChanges, reason: reason || null },
+      )
     } catch (error) {
       console.error("Error saving payroll config:", error)
-      toast.error("Error al guardar la configuración")
+      toast.error(error instanceof Error ? error.message : "Error al guardar la configuración")
+    } finally {
+      setSavingConfig(false)
     }
   }
 
   const handleCalculatePayroll = async () => {
     if (!period) return
+    if (!period.tax_config) {
+      toast.error("Esta nómina no tiene tasas guardadas. Confírmalas antes de calcular.")
+      setShowConfigDialog(true)
+      return
+    }
     
     setCalculating(true)
     try {
@@ -2362,6 +2393,18 @@ export default function PayrollDetailPage({
         </div>
       </div>
 
+      {(period.status === "draft" || (isModifiable && modifyMode)) && (
+        <PayrollTaxRatesSummary
+          config={payrollConfig}
+          warning={!period.tax_config}
+          origin={
+            period.tax_config
+              ? "Tasas guardadas en esta nómina. Para cambiarlas usa Configurar Impuestos (se pide motivo y queda en la bitácora)."
+              : "Esta nómina no tiene tasas guardadas: se muestran en 0%. Confírmalas en Configurar Impuestos antes de calcular."
+          }
+        />
+      )}
+
       {isLivePreview && (
         <div className="flex flex-col gap-4">
           <div
@@ -3311,13 +3354,28 @@ export default function PayrollDetailPage({
                 Este porcentaje se aplicará sobre el salario bruto de cada empleado
               </p>
             </div>
+            {period?.tax_config && !sameTaxConfig(normalizeTaxConfig(period.tax_config), payrollConfig) && (
+              <div className="space-y-2">
+                <Label htmlFor="configReason">Motivo del cambio *</Label>
+                <Textarea
+                  id="configReason"
+                  value={configReason}
+                  onChange={(e) => setConfigReason(e.target.value)}
+                  placeholder="Ej: Finanzas confirmó que esta quincena no lleva retención"
+                  rows={2}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Queda en la bitácora de cambios junto con tu correo y las tasas anteriores.
+                </p>
+              </div>
+            )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowConfigDialog(false)}>
+            <Button variant="outline" onClick={() => setShowConfigDialog(false)} disabled={savingConfig}>
               Cancelar
             </Button>
-            <Button onClick={handleSaveConfig}>
-              <Save className="mr-2 h-4 w-4" />
+            <Button onClick={handleSaveConfig} disabled={savingConfig}>
+              {savingConfig ? <Spinner className="mr-2 h-4 w-4" /> : <Save className="mr-2 h-4 w-4" />}
               Guardar Configuración
             </Button>
           </DialogFooter>

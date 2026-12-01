@@ -20,6 +20,9 @@ import { Spinner } from "@/components/ui/spinner"
 import { ArrowLeft, Save, Calendar, Wallet } from "lucide-react"
 import { toast } from "sonner"
 import { logPayrollHistory } from "@/lib/payroll-history"
+import useSWR from "swr"
+import { fetchInheritedTaxConfig, saveTaxConfig, totalTaxPercent } from "@/lib/payroll-tax-config"
+import { PayrollTaxRatesSummary } from "@/components/hr/payroll-tax-rates-summary"
 
 interface Agency {
   id: string
@@ -49,6 +52,12 @@ export default function NewPayrollPeriodPage() {
     payment_concept: "Pago de nómina",
     notes: "",
   })
+
+  const {
+    data: inheritedRates,
+    error: inheritedRatesError,
+    isLoading: loadingRates,
+  } = useSWR("payroll-inherited-tax", () => fetchInheritedTaxConfig(supabase))
 
   useEffect(() => {
     fetchAgencies()
@@ -170,6 +179,11 @@ export default function NewPayrollPeriodPage() {
       return
     }
 
+    if (!inheritedRates) {
+      toast.error("Espera a que se carguen las tasas de impuestos")
+      return
+    }
+
     setSaving(true)
     try {
       const { data, error } = await supabase
@@ -200,6 +214,40 @@ export default function NewPayrollPeriodPage() {
         "period_created",
         `Periodo de nómina creado: ${formData.period_name} (${formData.start_date} a ${formData.end_date})`,
       )
+
+      const { config, source } = inheritedRates
+      try {
+        const { audited } = await saveTaxConfig(supabase, {
+          periodId: data.id,
+          config,
+          kind: "inherited",
+          sourcePeriodId: source?.id ?? null,
+        })
+        await logPayrollHistory(
+          supabase,
+          data.id,
+          "config_updated",
+          source
+            ? `Tasas copiadas de "${source.period_name}" (${totalTaxPercent(config)}%)`
+            : `Sin nómina anterior: tasas en 0% (${totalTaxPercent(config)}%)`,
+          {
+            source_period_id: source?.id ?? null,
+            changes: [
+              { field: "Impuesto (%)", from: "", to: String(config.taxRate) },
+              { field: "IMSS (%)", from: "", to: String(config.imssRate) },
+              { field: "ISR (%)", from: "", to: String(config.isrRate) },
+              { field: "Otras deducciones", from: "", to: String(config.otherDeductions) },
+            ],
+          },
+        )
+        if (!audited) {
+          toast.warning("Tasas guardadas, pero falta aplicar la migración de la bitácora detallada")
+        }
+      } catch (rateError) {
+        console.error("Error saving inherited tax config:", rateError)
+        toast.error("El periodo se creó, pero no se guardaron las tasas. Revísalas antes de calcular.")
+      }
+
       toast.success("Periodo de nómina creado exitosamente")
       router.push(`/dashboard/hr/payroll/${data.id}`)
     } catch (error: any) {
@@ -401,11 +449,40 @@ export default function NewPayrollPeriodPage() {
                   )}
                 </div>
 
+                {formData.agency_id && (
+                  <div className="pt-4 border-t">
+                    {loadingRates ? (
+                      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                        <Spinner className="h-4 w-4" />
+                        Buscando tasas de la nómina anterior...
+                      </p>
+                    ) : inheritedRatesError ? (
+                      <p role="alert" className="text-sm text-destructive">
+                        No se pudieron cargar las tasas de la nómina anterior.
+                      </p>
+                    ) : inheritedRates ? (
+                      <PayrollTaxRatesSummary
+                        config={inheritedRates.config}
+                        warning={!inheritedRates.source}
+                        origin={
+                          inheritedRates.source
+                            ? `Copiadas de "${inheritedRates.source.period_name}"${inheritedRates.source.status === "paid" ? " (pagada)" : ""}. Podrás cambiarlas antes de calcular, con motivo.`
+                            : "No hay nómina anterior con tasas: se usará 0% en todo. Revísalas antes de calcular."
+                        }
+                      />
+                    ) : null}
+                  </div>
+                )}
+
                 <div className="pt-4 border-t">
                   <p className="text-xs text-muted-foreground mb-4">
                     Al crear el periodo, podras agregar al personal y calcular sus sueldos, deducciones y bonificaciones.
                   </p>
-                  <Button type="submit" className="w-full" disabled={saving}>
+                  <Button
+                    type="submit"
+                    className="w-full"
+                    disabled={saving || (!!formData.agency_id && !inheritedRates)}
+                  >
                     {saving ? (
                       <>
                         <Spinner className="mr-2 h-4 w-4" />
