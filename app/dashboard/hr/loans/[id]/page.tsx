@@ -641,7 +641,11 @@ export default function LoanDetailPage({ params }: { params: Promise<{ id: strin
           </div>
           <CardDescription>
             {loan.start_date
-              ? `Pagos descontados en nómina y parcialidades pendientes en las fechas de pago (15 y 30 de cada mes). ${payments.length} de ${loan.number_of_payments} pagos realizados.`
+              ? `Pagos descontados en nómina y parcialidades pendientes ${
+                  loan.payment_frequency === "monthly"
+                    ? "una vez al mes, en la segunda quincena (día 30 o último día del mes)"
+                    : "en cada quincena (15 y 30 de cada mes)"
+                }. ${payments.length} de ${loan.number_of_payments} pagos realizados.`
               : "Define una fecha inicial de pago en el préstamo para generar el desglose."}
           </CardDescription>
         </CardHeader>

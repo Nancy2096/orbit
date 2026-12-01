@@ -33,6 +33,20 @@ export function convertItemToMxn(
   return { mxn: round2(original * rate), original, code, rate, missingRate: false }
 }
 
+/**
+ * Un préstamo mensual se descuenta una vez al mes: en la nómina mensual o en la
+ * segunda quincena (la que paga el mes). Los quincenales, en cada nómina.
+ */
+export function loanDueInPeriod(
+  loanFrequency: string | null | undefined,
+  periodType: string | null | undefined,
+  periodStart: string,
+) {
+  if (loanFrequency !== "monthly") return true
+  if (periodType === "quincenal") return Number(String(periodStart).slice(8, 10)) > 15
+  return true
+}
+
 /** Un préstamo solo se descuenta a partir de su fecha de inicio. */
 export function loanStartedByPeriodEnd(startDate: string | null | undefined, periodEnd: string) {
   if (!startDate) return true

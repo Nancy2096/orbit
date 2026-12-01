@@ -23,10 +23,16 @@ export function nextPayday(dateISO: string): string {
   return toISO(payday(m === 11 ? y + 1 : y, (m + 1) % 12, 1))
 }
 
+/** Los préstamos mensuales se descuentan en la segunda quincena (día 30 o último del mes). */
+function firstPayday(startISO: string, frequency: string | null): string {
+  const snapped = snapToPayday(startISO)
+  return frequency === "monthly" && snapped.slice(8, 10) === "15" ? nextPayday(snapped) : snapped
+}
+
 /** Fechas de pago (15/30) desde el inicio del préstamo que ya ocurrieron antes de `beforeISO`. */
 export function pastPaydays(startISO: string, frequency: string | null, beforeISO: string, max: number): string[] {
   const dates: string[] = []
-  let date = snapToPayday(startISO)
+  let date = firstPayday(startISO, frequency)
   const step = frequency === "monthly" ? 2 : 1
   while (date < beforeISO.slice(0, 10) && dates.length < max) {
     dates.push(date)
@@ -37,7 +43,7 @@ export function pastPaydays(startISO: string, frequency: string | null, beforeIS
 
 /** Avanza `periods` pagos según la frecuencia, siempre cayendo en 15 o 30. */
 export function addPaydays(startISO: string, frequency: string | null, periods: number): string {
-  let date = snapToPayday(startISO)
+  let date = firstPayday(startISO, frequency)
   const step = frequency === "monthly" ? 2 : 1
   for (let i = 0; i < periods * step; i++) date = nextPayday(date)
   return date
