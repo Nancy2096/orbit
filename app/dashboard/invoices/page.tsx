@@ -459,12 +459,10 @@ if (agencyId) {
       return { error: { message: "La factura no tiene una agencia asociada" } }
     }
 
-    const year = new Date().getFullYear()
-    const { count } = await supabase
-      .from("payments")
-      .select("*", { count: "exact", head: true })
-      .eq("agency_id", agencyId)
-    const paymentNumber = `PAG-${year}-${String((count || 0) + 1).padStart(5, "0")}`
+    const { data: paymentNumber, error: folioError } = await supabase.rpc("next_payment_folio", { p_agency_id: agencyId })
+    if (folioError || !paymentNumber) {
+      return { error: { message: "No se pudo generar el folio del pago" } }
+    }
 
     return await supabase.from("payments").insert({
       agency_id: agencyId,

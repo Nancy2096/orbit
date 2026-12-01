@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { useParams, useRouter } from "next/navigation"
 import Link from "next/link"
+import { toast } from "sonner"
 import { createClient } from "@/lib/supabase/client"
 import { FinanceHistory, refreshFinanceHistory } from "@/components/finance/finance-history"
 import { parseLocalDate } from "@/lib/utils"
@@ -309,7 +310,8 @@ export default function InvoiceDetailPage() {
         toast.warning("Factura marcada como pagada, pero sin banco seleccionado no se refleja en Bancos.")
       } else {
         const paymentNumber = await generatePaymentNumber()
-        const { error: paymentError } = await supabase.from("payments").insert({
+        const { error: paymentError } = paymentNumber
+          ? await supabase.from("payments").insert({
           agency_id: invoice.agency?.id,
           invoice_id: invoice.id,
           client_id: invoice.client?.id,
@@ -324,6 +326,7 @@ export default function InvoiceDetailPage() {
           status: "completed",
           notes: newPayment.notes || null,
         })
+          : { error: { message: "sin folio" } }
         if (paymentError) {
           toast.error("El estado se actualizó, pero no se pudo aplicar al banco: " + paymentError.message)
         }
@@ -347,14 +350,17 @@ export default function InvoiceDetailPage() {
   }
 
   const generatePaymentNumber = async () => {
-    const year = new Date().getFullYear()
-    const { count } = await supabase
-      .from("payments")
-      .select("*", { count: "exact", head: true })
-      .eq("agency_id", invoice?.agency?.id)
-    
-    const nextNumber = (count || 0) + 1
-    return `PAG-${year}-${String(nextNumber).padStart(5, "0")}`
+    const agencyId = invoice?.agency?.id
+    if (!agencyId) {
+      toast.error("La factura no tiene una agencia asociada")
+      return null
+    }
+    const { data, error } = await supabase.rpc("next_payment_folio", { p_agency_id: agencyId })
+    if (error || !data) {
+      toast.error("No se pudo generar el folio del pago")
+      return null
+    }
+    return data as string
   }
 
   const registerPayment = async () => {
@@ -362,6 +368,10 @@ export default function InvoiceDetailPage() {
     setActionLoading(true)
 
     const paymentNumber = await generatePaymentNumber()
+    if (!paymentNumber) {
+      setActionLoading(false)
+      return
+    }
     const { error: paymentError } = await supabase
       .from("payments")
       .insert({
