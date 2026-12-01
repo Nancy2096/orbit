@@ -47,6 +47,27 @@ declare
   v_other  numeric := coalesce((p_config->>'otherDeductions')::numeric, 0);
 begin
   if v_user is null then raise exception 'Sesión requerida'; end if;
+
+  -- Mismo acceso que hoy tiene la pantalla de nómina para modificar/recalcular,
+  -- sin incluir payroll_own ni payroll_subordinates (solo consulta propia o de equipo).
+  if not exists (
+    select 1
+    from users u
+    join roles r on r.id = u.role_id
+    where u.id = v_user
+      and (
+        r.name = 'superadmin'
+        or exists (
+          select 1
+          from role_permissions rp
+          join permissions p on p.id = rp.permission_id
+          where rp.role_id = r.id
+            and p.module in ('payroll', 'payroll_all')
+        )
+      )
+  ) then
+    raise exception 'Sin permiso para cambiar las tasas de nómina';
+  end if;
   if p_kind not in ('inherited', 'changed') then raise exception 'Tipo de cambio inválido'; end if;
 
   select * into v_period from payroll_periods where id = p_period for update;
