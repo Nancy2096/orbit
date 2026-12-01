@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx"
 import type { createClient } from "@/lib/supabase/client"
 import { isActiveDuringPeriod } from "@/lib/payroll-currency"
+import { convertItemToMxn, loanStartedByPeriodEnd } from "@/lib/payroll-item-currency"
 
 type SupabaseClient = ReturnType<typeof createClient>
 
@@ -276,10 +277,10 @@ export async function computePayrollEntries(
   }
 
   if (staffIds.length > 0) {
-    const [bonusesRes, commissionsRes, loansRes] = await Promise.all([
+    const [bonusesRes, commissionsRes, loansRes, currenciesRes] = await Promise.all([
       supabase
         .from("bonuses")
-        .select("staff_id, amount, bonus_type, description, benefit_type, status, effective_date, created_at")
+        .select("staff_id, amount, currency_id, bonus_type, description, benefit_type, status, effective_date, created_at")
         .in("staff_id", staffIds)
         .in("status", ["approved", "paid"]),
       supabase
@@ -291,20 +292,33 @@ export async function computePayrollEntries(
         .in("status", ["approved", "paid"]),
       supabase
         .from("loans")
-        .select("staff_id, payment_amount, remaining_balance, status")
+        .select("staff_id, payment_amount, remaining_balance, status, start_date")
         .in("staff_id", staffIds)
         .in("status", ["active", "approved"]),
+      supabase.from("currencies").select("id, code"),
     ])
+
+    const codeByCurrencyId = new Map(
+      (currenciesRes.data || []).map((c: { id: string; code: string }) => [c.id, c.code]),
+    )
+    const staffById = new Map(staffData.map((s) => [s.id, s]))
 
     for (const b of bonusesRes.data || []) {
       if (b.benefit_type === "free_days") continue
       if (isPaidPeriod && b.status !== "paid") continue
       if (!inPeriod(b.effective_date, b.created_at)) continue
-      bonusesByStaff[b.staff_id] = (bonusesByStaff[b.staff_id] || 0) + Number(b.amount || 0)
+      const s = staffById.get(b.staff_id)
+      const conv = convertItemToMxn(
+        b.amount,
+        b.currency_id ? codeByCurrencyId.get(b.currency_id) : "MXN",
+        s?.payroll_payment_currency_id ? codeByCurrencyId.get(s.payroll_payment_currency_id) : "MXN",
+        s?.payroll_exchange_rate,
+      )
+      bonusesByStaff[b.staff_id] = (bonusesByStaff[b.staff_id] || 0) + conv.mxn
       ;(bonusItemsByStaff[b.staff_id] ||= []).push({
         bonus_type: b.bonus_type ?? null,
         description: b.description ?? null,
-        amount: Number(b.amount || 0),
+        amount: conv.mxn,
         status: b.status,
         date: (b.effective_date || b.created_at || null) as string | null,
       })
@@ -325,6 +339,7 @@ export async function computePayrollEntries(
       })
     }
     for (const l of loansRes.data || []) {
+      if (!loanStartedByPeriodEnd(l.start_date, end)) continue
       const remaining = Number(l.remaining_balance ?? 0)
       if (remaining <= 0) continue
       const amount = Math.min(Number(l.payment_amount || 0), remaining)

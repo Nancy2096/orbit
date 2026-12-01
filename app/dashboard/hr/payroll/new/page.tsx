@@ -53,14 +53,11 @@ export default function NewPayrollPeriodPage() {
     notes: "",
   })
 
-  const agencyIdForRates = formData.agency_id === "global" ? null : formData.agency_id
   const {
     data: inheritedRates,
     error: inheritedRatesError,
     isLoading: loadingRates,
-  } = useSWR(formData.agency_id ? ["payroll-inherited-tax", formData.agency_id] : null, () =>
-    fetchInheritedTaxConfig(supabase, agencyIdForRates),
-  )
+  } = useSWR("payroll-inherited-tax", () => fetchInheritedTaxConfig(supabase))
 
   useEffect(() => {
     fetchAgencies()
@@ -232,7 +229,7 @@ export default function NewPayrollPeriodPage() {
           "config_updated",
           source
             ? `Tasas copiadas de "${source.period_name}" (${totalTaxPercent(config)}%)`
-            : `Sin nómina anterior: tasas de fábrica (${totalTaxPercent(config)}%)`,
+            : `Sin nómina anterior: tasas en 0% (${totalTaxPercent(config)}%)`,
           {
             source_period_id: source?.id ?? null,
             changes: [
@@ -470,7 +467,7 @@ export default function NewPayrollPeriodPage() {
                         origin={
                           inheritedRates.source
                             ? `Copiadas de "${inheritedRates.source.period_name}"${inheritedRates.source.status === "paid" ? " (pagada)" : ""}. Podrás cambiarlas antes de calcular, con motivo.`
-                            : "No hay nómina anterior con tasas para esta agencia: se usarán las de fábrica. Revísalas antes de calcular."
+                            : "No hay nómina anterior con tasas: se usará 0% en todo. Revísalas antes de calcular."
                         }
                       />
                     ) : null}

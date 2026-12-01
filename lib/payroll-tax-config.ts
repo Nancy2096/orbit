@@ -9,9 +9,9 @@ export interface PayrollTaxConfig {
   otherDeductions: number
 }
 
-export const FACTORY_TAX_CONFIG: PayrollTaxConfig = {
-  taxRate: 10,
-  imssRate: 3,
+export const DEFAULT_TAX_CONFIG: PayrollTaxConfig = {
+  taxRate: 0,
+  imssRate: 0,
   isrRate: 0,
   otherDeductions: 0,
 }
@@ -55,30 +55,24 @@ export const sameTaxConfig = (a: PayrollTaxConfig | null, b: PayrollTaxConfig | 
   a.otherDeductions === b.otherDeductions
 
 /**
- * Tasas de la nómina anterior de la misma agencia (agency_id NULL = global).
- * Prefiere la última pagada; si no hay, la última con tasas guardadas. Sin
- * antecedentes, regresa las de fábrica con source = null para avisarlo.
+ * Tasas de la última nómina con tasas guardadas, sin importar la agencia
+ * (las nóminas no guardan agency_id de forma confiable). Prefiere la última
+ * pagada; sin antecedentes regresa 0% en todo con source = null para avisarlo.
  */
-export async function fetchInheritedTaxConfig(
-  supabase: SupabaseBrowserClient,
-  agencyId: string | null,
-): Promise<InheritedTaxConfig> {
-  let query = supabase
+export async function fetchInheritedTaxConfig(supabase: SupabaseBrowserClient): Promise<InheritedTaxConfig> {
+  const { data, error } = await supabase
     .from("payroll_periods")
     .select("id, period_name, status, end_date, tax_config")
     .not("tax_config", "is", null)
     .order("end_date", { ascending: false })
     .order("created_at", { ascending: false })
     .limit(20)
-  query = agencyId ? query.eq("agency_id", agencyId) : query.is("agency_id", null)
-
-  const { data, error } = await query
   if (error) throw error
 
   const rows = data ?? []
   const pick = rows.find((r) => r.status === "paid") ?? rows[0]
   const config = pick ? normalizeTaxConfig(pick.tax_config) : null
-  if (!pick || !config) return { config: FACTORY_TAX_CONFIG, source: null }
+  if (!pick || !config) return { config: DEFAULT_TAX_CONFIG, source: null }
 
   return {
     config,

@@ -6,7 +6,7 @@ interface PayrollTaxRatesSummaryProps {
   config: PayrollTaxConfig
   /** Texto que explica de dónde vienen las tasas. */
   origin: string
-  /** Resalta en ámbar cuando las tasas son las de fábrica o no están guardadas. */
+  /** Resalta en ámbar cuando las tasas son las de respaldo (0%) o no están guardadas. */
   warning?: boolean
   className?: string
 }
