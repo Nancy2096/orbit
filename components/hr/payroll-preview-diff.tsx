@@ -8,6 +8,7 @@ type DiffEntry = {
   commissions?: number
   finiquito?: number
   loanDeductions?: number
+  loanDisbursements?: number
   deductions?: number
   taxes?: number
   net_pay?: number
@@ -19,6 +20,7 @@ const FIELDS: { key: keyof DiffEntry; label: string }[] = [
   { key: "commissions", label: "Comisiones" },
   { key: "finiquito", label: "Finiquito" },
   { key: "loanDeductions", label: "Préstamos" },
+  { key: "loanDisbursements", label: "Entrega de préstamo" },
   { key: "deductions", label: "Deducciones" },
   { key: "taxes", label: "Impuestos" },
   { key: "net_pay", label: "Neto" },
