@@ -69,6 +69,7 @@ const SEARCH_ITEMS: SearchItem[] = [
   { title: "Métricas", url: "/dashboard/crm/metrics", group: "Comercial", keywords: ["metricas", "kpi", "indicadores"] },
   { title: "Integraciones", url: "/dashboard/crm/integrations", group: "Comercial", keywords: ["integracion", "conexiones"] },
   { title: "Comisiones Citas", url: "/dashboard/hr/commissions", group: "Comercial", keywords: ["comision", "citas"] },
+  { title: "Comisiones Servicios", url: "/dashboard/commercial/service-commissions", group: "Comercial", keywords: ["comision", "servicios", "pagos", "clientes"] },
   { title: "Comisiones Clientes", url: "/dashboard/commercial/client-commissions", group: "Comercial", keywords: ["comision", "clientes"] },
 
   // Finanzas

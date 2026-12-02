@@ -316,6 +316,11 @@ const crmNavItems = [
     icon: BadgePercent,
   },
   {
+    title: "Comisiones Servicios",
+    url: "/dashboard/commercial/service-commissions",
+    icon: Receipt,
+  },
+  {
     title: "Comisiones Clientes",
     url: "/dashboard/commercial/client-commissions",
     icon: HandCoins,
