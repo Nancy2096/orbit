@@ -56,6 +56,7 @@ export default function NewLoanPage() {
     payment_frequency: "monthly",
     request_date: new Date().toISOString().split("T")[0],
     start_date: "",
+    disburse_in_payroll_date: "",
     notes: "",
   })
 
@@ -149,6 +150,7 @@ export default function NewLoanPage() {
         status: "pending",
         request_date: formData.request_date || null,
         start_date: formData.start_date || null,
+        ...(formData.disburse_in_payroll_date ? { disburse_in_payroll_date: formData.disburse_in_payroll_date } : {}),
         notes: formData.notes || null,
       })
 
@@ -360,13 +362,28 @@ export default function NewLoanPage() {
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <Label>Fecha de Inicio de Pagos</Label>
-                  <Input
-                    type="date"
-                    value={formData.start_date}
-                    onChange={(e) => setFormData({ ...formData, start_date: e.target.value })}
-                  />
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="disburse_in_payroll_date">Entregar en la nómina de</Label>
+                    <Input
+                      id="disburse_in_payroll_date"
+                      type="date"
+                      value={formData.disburse_in_payroll_date}
+                      onChange={(e) => setFormData({ ...formData, disburse_in_payroll_date: e.target.value })}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Se suma al neto de la nómina cuyo periodo incluya esta fecha.
+                    </p>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="start_date">Fecha de Inicio de Descuentos</Label>
+                    <Input
+                      id="start_date"
+                      type="date"
+                      value={formData.start_date}
+                      onChange={(e) => setFormData({ ...formData, start_date: e.target.value })}
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-2">

@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
 import { Badge } from "@/components/ui/badge"
 import {
   Table,
@@ -59,6 +61,9 @@ interface Commission {
   paid_at: string | null
   prospect_id: string | null
   commission_type_id: string | null
+  payment_id?: string | null
+  paid_outside_payroll?: boolean | null
+  paid_outside_reason?: string | null
   clientType: {
     name: string
     amount: number
@@ -153,6 +158,95 @@ export default function CommissionsPage() {
 
   // Solo Super Administrador y Dirección General (o acceso total) pueden editar comisiones.
   const canEdit = fullAccess || roleName === "superadmin" || roleName === "direccion_general"
+  const canMarkPaidOutside = fullAccess || roleName === "superadmin" || roleName === "finanzas"
+
+  const [outsideTarget, setOutsideTarget] = useState<Commission | null>(null)
+  const [outsideDate, setOutsideDate] = useState("")
+  const [outsideReason, setOutsideReason] = useState("")
+  const [outsideSaving, setOutsideSaving] = useState(false)
+
+  const openMarkPaidOutside = (commission: Commission) => {
+    setOutsideTarget(commission)
+    setOutsideDate(new Date().toISOString().slice(0, 10))
+    setOutsideReason("")
+  }
+
+  const handleMarkPaidOutside = async () => {
+    if (!outsideTarget) return
+    const reason = outsideReason.trim()
+    if (!outsideDate || !reason) {
+      toast.error("Indica la fecha de pago y el motivo")
+      return
+    }
+    setOutsideSaving(true)
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+      if (!user) {
+        toast.error("Debes iniciar sesión")
+        return
+      }
+      const paidAt = `${outsideDate}T12:00:00-06:00`
+      const { data: updated, error } = await supabase
+        .from("commissions")
+        .update({
+          status: "paid",
+          paid_at: paidAt,
+          paid_outside_payroll: true,
+          paid_outside_reason: reason,
+          paid_outside_by: user.id,
+          paid_outside_marked_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", outsideTarget.id)
+        .in("status", ["pending", "approved"])
+        .select("id")
+      if (error) throw error
+      if (!updated || updated.length === 0) {
+        toast.error("La comisión ya no está pendiente; recarga la página")
+        return
+      }
+
+      const { data: payment } = await supabase
+        .from("payments")
+        .select("invoice_id")
+        .eq("id", outsideTarget.payment_id!)
+        .maybeSingle()
+      if (payment?.invoice_id) {
+        await supabase.from("finance_history").insert({
+          entity_type: "invoice",
+          entity_id: payment.invoice_id,
+          action: "commission_paid_outside_payroll",
+          description: `Comisión marcada como pagada fuera de nómina: ${outsideTarget.description ?? ""}`,
+          details: {
+            commission_id: outsideTarget.id,
+            payment_id: outsideTarget.payment_id,
+            amount: outsideTarget.commission_amount,
+            paid_date: outsideDate,
+            reason,
+            marked_by: user.id,
+            marked_by_email: user.email,
+          },
+        })
+      }
+
+      setCommissions((prev) =>
+        prev.map((c) =>
+          c.id === outsideTarget.id
+            ? { ...c, status: "paid", paid_at: paidAt, paid_outside_payroll: true, paid_outside_reason: reason }
+            : c,
+        ),
+      )
+      toast.success("Comisión marcada como pagada fuera de nómina")
+      setOutsideTarget(null)
+    } catch (error) {
+      console.error("Error marking commission paid outside payroll:", error)
+      toast.error(error instanceof Error ? error.message : "No se pudo marcar la comisión")
+    } finally {
+      setOutsideSaving(false)
+    }
+  }
 
   useEffect(() => {
     if (selectedAgencyId) {
@@ -561,7 +655,9 @@ export default function CommissionsPage() {
                       <TableCell>
                         {commission.paid_at ? (
                           <div className="flex flex-col">
-                            <span className="text-sm font-medium text-green-600">Pagado</span>
+                            <span className="text-sm font-medium text-green-600">
+                              {commission.paid_outside_payroll ? "Fuera de nómina" : "Pagado"}
+                            </span>
                             <span className="text-xs text-muted-foreground">
                               {formatDate(commission.paid_at)}
                             </span>
@@ -631,9 +727,17 @@ export default function CommissionsPage() {
                                     Aprobar
                                   </DropdownMenuItem>
                                 )}
-                                {(commission.status === "pending" || commission.status === "approved") && (
+                                {(commission.status === "pending" || commission.status === "approved") &&
+                                  !commission.payment_id && (
                                   <DropdownMenuItem onClick={() => handleChangeStatus(commission, "paid")}>
                                     Marcar como pagada
+                                  </DropdownMenuItem>
+                                )}
+                                {(commission.status === "pending" || commission.status === "approved") &&
+                                  !!commission.payment_id &&
+                                  canMarkPaidOutside && (
+                                  <DropdownMenuItem onClick={() => openMarkPaidOutside(commission)}>
+                                    Marcar pagada fuera de nómina
                                   </DropdownMenuItem>
                                 )}
                                 <DropdownMenuItem
@@ -837,6 +941,52 @@ export default function CommissionsPage() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setDetailCommission(null)}>
               Cerrar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!outsideTarget} onOpenChange={(open) => !open && !outsideSaving && setOutsideTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Marcar pagada fuera de nómina</DialogTitle>
+            <DialogDescription>
+              {outsideTarget
+                ? `${outsideTarget.staff?.first_name ?? ""} ${outsideTarget.staff?.last_name ?? ""} · ${formatCurrency(Number(outsideTarget.commission_amount || 0))}. Ya no entrará en ninguna nómina.`
+                : null}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="outside-date">Fecha en que se pagó</Label>
+              <Input
+                id="outside-date"
+                type="date"
+                value={outsideDate}
+                onChange={(e) => setOutsideDate(e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="outside-reason">Motivo</Label>
+              <Textarea
+                id="outside-reason"
+                rows={3}
+                value={outsideReason}
+                onChange={(e) => setOutsideReason(e.target.value)}
+                placeholder="Ej. Pagada en la 1ra quincena de noviembre"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOutsideTarget(null)} disabled={outsideSaving}>
+              Cancelar
+            </Button>
+            <Button
+              onClick={handleMarkPaidOutside}
+              disabled={outsideSaving || !outsideDate || !outsideReason.trim()}
+            >
+              {outsideSaving && <Spinner className="mr-2 h-4 w-4" />}
+              Marcar como pagada
             </Button>
           </DialogFooter>
         </DialogContent>
