@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import { 
   ArrowLeft, 
@@ -190,6 +191,8 @@ interface LoanDisbursementItem {
   disburse_date: string | null
 }
 
+type ManualEdit = { who: string; detail: string }
+
 const loanDisbursementsOf = (e: { loanDisbursements?: number | null }) => Number(e.loanDisbursements || 0)
 
 interface LoanDeductionItem {
@@ -304,6 +307,13 @@ export default function PayrollDetailPage({
   const [entries, setEntries] = useState<PayrollEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [calculating, setCalculating] = useState(false)
+  // Recálculo armado pero aún sin guardar: se revisa contra lo guardado y se confirma.
+  const [recalcReview, setRecalcReview] = useState<{
+    fresh: PayrollEntry[]
+    saved: PayrollEntry[]
+    manualEdits: ManualEdit[]
+  } | null>(null)
+  const [acceptManualLoss, setAcceptManualLoss] = useState(false)
   // Una nómina "Calculada" queda bloqueada; solo se puede editar si el usuario
   // activa el modo de modificación con el botón "Modificar". Una vez aprobada,
   // no hay modo de modificación: solo visualización (más comprobantes de pago).
@@ -638,6 +648,34 @@ export default function PayrollDetailPage({
         return
       }
 
+      const payrollEntries = await computeLiveEntries(periodData, config)
+      setEntries(payrollEntries)
+
+      if (payrollEntries.length > 0) {
+        const totalGross = payrollEntries.reduce((sum, e) => sum + e.gross_pay, 0)
+        const totalDeductions = payrollEntries.reduce((sum, e) => sum + e.deductions + e.loanDeductions + e.taxes, 0)
+        const totalNet = payrollEntries.reduce((sum, e) => sum + e.net_pay, 0)
+        setPeriod({
+          ...periodData,
+          total_gross: totalGross,
+          total_deductions: totalDeductions,
+          total_net: totalNet,
+        })
+      }
+    } catch (error) {
+      console.error("Error fetching data:", error)
+      toast.error("Error al cargar los datos")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Arma los renglones con datos actuales. La usan el borrador, la vista previa y
+  // Recalcular, para que lo guardado sea exactamente lo que muestra la vista previa.
+  const computeLiveEntries = async (
+    periodData: PayrollPeriod,
+    config: typeof payrollConfig,
+  ): Promise<PayrollEntry[]> => {
       // Un periodo GLOBAL no tiene agencia (agency_id null) => incluye a todo el personal
       const isGlobalPeriod = !periodData.agency_id
 
@@ -952,28 +990,7 @@ export default function PayrollDetailPage({
         }
       })
 
-      setEntries(payrollEntries)
-
-      // If there are entries, calculate and display totals from the entries
-      if (payrollEntries.length > 0) {
-        const totalGross = payrollEntries.reduce((sum, e) => sum + e.gross_pay, 0)
-        const totalDeductions = payrollEntries.reduce((sum, e) => sum + e.deductions + e.loanDeductions + e.taxes, 0)
-        const totalNet = payrollEntries.reduce((sum, e) => sum + e.net_pay, 0)
-        
-        // Update the period state with calculated totals for display
-        setPeriod({
-          ...periodData,
-          total_gross: totalGross,
-          total_deductions: totalDeductions,
-          total_net: totalNet,
-        })
-      }
-    } catch (error) {
-      console.error("Error fetching data:", error)
-      toast.error("Error al cargar los datos")
-    } finally {
-      setLoading(false)
-    }
+      return payrollEntries
   }
 
   const calculateBaseSalary = (
@@ -1118,74 +1135,112 @@ export default function PayrollDetailPage({
     
     setCalculating(true)
     try {
-      // Recalculate all entries with configured tax rates
-      const totalTaxRate = (payrollConfig.taxRate + payrollConfig.imssRate + payrollConfig.isrRate) / 100
+      // Se rearman los renglones desde cero (misma lógica que la vista previa):
+      // bonos, incentivos, comisiones, préstamos y bajas vigentes. Las comisiones
+      // pagadas fuera de nómina y los préstamos entregados en otra nómina quedan
+      // fuera por las mismas reglas de computeLiveEntries.
+      const fresh = await computeLiveEntries(period, payrollConfig)
+      const saved = Array.isArray(period.entries_snapshot) ? period.entries_snapshot : []
+      if (period.status === "draft" || saved.length === 0) {
+        await saveCalculatedEntries(fresh, saved, [])
+        return
+      }
+      const manualEdits = await findManualEdits(period.id, saved)
+      setAcceptManualLoss(false)
+      setRecalcReview({ fresh, saved, manualEdits })
+    } catch (error) {
+      console.error("Error calculating payroll:", error)
+      toast.error("Error al calcular la nómina")
+    } finally {
+      setCalculating(false)
+    }
+  }
 
-      // Se toma la fecha de baja vigente de cada colaborador: las bajas
-      // anteriores al inicio se excluyen y las que caen dentro del periodo se
-      // incluyen (con prorrateo) y se avisan para que finanzas revise el monto.
-      const staffIds = entries.map((e) => e.staff_id)
-      const { data: currentStaff, error: staffError } = staffIds.length
-        ? await supabase
-            .from("staff")
-            .select("id, is_active, employment_status, status_change_date, hire_date")
-            .in("id", staffIds)
-        : { data: [], error: null }
-      if (staffError) throw staffError
-      const currentById = new Map((currentStaff || []).map((s: any) => [s.id, s]))
-
-      const excluded: string[] = []
-      const withinPeriod: string[] = []
-      const eligibleEntries = entries.flatMap((entry) => {
-        const current = currentById.get(entry.staff_id)
-        const staff = current
-          ? {
-              ...entry.staff,
-              is_active: current.is_active,
-              employment_status: current.employment_status,
-              status_change_date: current.status_change_date,
-              hire_date: current.hire_date,
-            }
-          : entry.staff
-        const timing = terminationTiming(staff, period.start_date, period.end_date)
-        const label = `${staff.first_name} ${staff.last_name} (baja ${formatDay(staff.status_change_date)})`
-        if (timing === "before") {
-          excluded.push(label)
-          return []
-        }
-        if (timing === "within") withinPeriod.push(label)
-        return [{ ...entry, staff }]
+  // Ediciones manuales que el recálculo reemplazaría: totales que no cuadran con
+  // su propio detalle (p. ej. comisiones editadas a mano) y renglones editados
+  // registrados en el histórico.
+  const findManualEdits = async (periodId: string, saved: PayrollEntry[]): Promise<ManualEdit[]> => {
+    const edits: ManualEdit[] = []
+    const sumOf = <T,>(items: T[] | undefined, pick: (i: T) => unknown) =>
+      (items || []).reduce((t, i) => t + Number(pick(i) || 0), 0)
+    for (const e of saved) {
+      const who = `${e.staff?.first_name ?? ""} ${e.staff?.last_name ?? ""}`.trim() || e.staff_id
+      const checks: [string, number, unknown[] | undefined, number][] = [
+        ["Bonos", Number(e.bonuses || 0), e.bonusItems, sumOf(e.bonusItems, (i) => i.amount)],
+        ["Comisiones", Number(e.commissions || 0), e.commissionItems, sumOf(e.commissionItems, (i) => i.commission_amount)],
+        ["Préstamos", Number(e.loanDeductions || 0), e.loanItems, sumOf(e.loanItems, (i) => i.amount)],
+      ]
+      for (const [label, total, items, detail] of checks) {
+        if (!Array.isArray(items) || Math.abs(total - detail) < 0.01) continue
+        edits.push({ who, detail: `${label}: ${money(total)} guardado, ${money(detail)} según su detalle` })
+      }
+    }
+    const { data: history } = await supabase
+      .from("payroll_history")
+      .select("description, details, created_at")
+      .eq("payroll_period_id", periodId)
+      .eq("action", "entry_edited")
+      .order("created_at")
+    for (const h of history || []) {
+      const changes = ((h.details?.changes as { field: string; from: string; to: string }[]) || [])
+        .map((c) => `${c.field}: ${c.from} → ${c.to}`)
+        .join(" · ")
+      edits.push({
+        who: String(h.description || "").replace(/^Renglón modificado:\s*/, ""),
+        detail: `Editado el ${formatDate(h.created_at)}${changes ? ` · ${changes}` : ""}`,
       })
+    }
+    return edits
+  }
 
-      setStaffStatusById((prev) => ({
-        ...prev,
-        ...Object.fromEntries(
-          (currentStaff || []).map((s: any) => [
-            s.id,
-            { is_active: s.is_active, employment_status: s.employment_status, status_change_date: s.status_change_date },
-          ]),
-        ),
-      }))
+  const confirmRecalculation = async () => {
+    if (!recalcReview) return
+    setCalculating(true)
+    try {
+      await saveCalculatedEntries(
+        recalcReview.fresh,
+        recalcReview.saved,
+        recalcReview.manualEdits.map((m) => `${m.who}: ${m.detail}`),
+      )
+      setRecalcReview(null)
+    } catch (error) {
+      console.error("Error saving recalculation:", error)
+      toast.error("Error al guardar el recálculo")
+    } finally {
+      setCalculating(false)
+    }
+  }
 
-      const updatedEntries = eligibleEntries.map(entry => {
-        const baseSalary = calculateBaseSalary(entry.staff, period.period_type, period.start_date, period.end_date)
-        const grossPay = baseSalary + entry.bonuses + entry.commissions + entry.finiquito
-        const taxes = grossPay * totalTaxRate
-        const totalDeductions = entry.deductions + payrollConfig.otherDeductions
-        // El descuento de préstamos se resta además de deducciones e impuestos.
-        const netPay = grossPay - totalDeductions - entry.loanDeductions + loanDisbursementsOf(entry) - taxes
+  const saveCalculatedEntries = async (
+    updatedEntries: PayrollEntry[],
+    saved: PayrollEntry[],
+    manualEditsReplaced: string[],
+  ) => {
+    if (!period) return
+    const freshIds = new Set(updatedEntries.map((e) => e.staff_id))
+    const excluded = saved
+      .filter((e) => !freshIds.has(e.staff_id))
+      .map((e) => `${e.staff?.first_name ?? ""} ${e.staff?.last_name ?? ""}`.trim())
+    // Bajas dentro del periodo: se incluyen con prorrateo y se avisan para revisar el monto.
+    const withinPeriod = updatedEntries
+      .filter((e) => terminationTiming(e.staff, period.start_date, period.end_date) === "within")
+      .map((e) => `${e.staff.first_name} ${e.staff.last_name} (baja ${formatDay(e.staff.status_change_date)})`)
 
-        return {
-          ...entry,
-          base_salary: baseSalary,
-          taxes: taxes,
-          gross_pay: grossPay,
-          net_pay: netPay,
-          deductions: totalDeductions,
-        }
-      })
+    setStaffStatusById((prev) => ({
+      ...prev,
+      ...Object.fromEntries(
+        updatedEntries.map((e) => [
+          e.staff_id,
+          {
+            is_active: e.staff.is_active,
+            employment_status: e.staff.employment_status,
+            status_change_date: e.staff.status_change_date,
+          },
+        ]),
+      ),
+    }))
 
-      setEntries(updatedEntries)
+    setEntries(updatedEntries)
 
       // Calculate totals
       const totalGross = updatedEntries.reduce((sum, e) => sum + e.gross_pay, 0)
@@ -1220,7 +1275,7 @@ export default function PayrollDetailPage({
 
       // Si el periodo estaba "pagado" y al recalcular se degrada, se revierten
       // los movimientos bancarios generados para devolver el dinero a los bancos.
-      if (period.status === "paid" && nextStatus !== "paid") {
+      if (period.status === "paid") {
         await revertPayrollBankMovements(period.id)
       }
 
@@ -1240,7 +1295,7 @@ export default function PayrollDetailPage({
 
       toast.success("Nómina calculada exitosamente")
       if (excluded.length > 0) {
-        toast.warning(`Se excluyeron por baja anterior al periodo: ${excluded.join(", ")}`, { duration: 10000 })
+        toast.warning(`Ya no entran en la nómina: ${excluded.join(", ")}`, { duration: 10000 })
       }
       if (withinPeriod.length > 0) {
         toast.warning(`Baja dentro del periodo, revisa el monto: ${withinPeriod.join(", ")}`, { duration: 10000 })
@@ -1259,20 +1314,17 @@ export default function PayrollDetailPage({
               ? [{ field: "Estado", from: statusLabel(period.status), to: statusLabel(nextStatus) }]
               : []),
             ...(excluded.length > 0
-              ? [{ field: "Excluidos por baja anterior al periodo", from: "", to: excluded.join(", ") }]
+              ? [{ field: "Ya no entran en la nómina", from: "", to: excluded.join(", ") }]
               : []),
             ...(withinPeriod.length > 0
               ? [{ field: "Bajas dentro del periodo (revisar monto)", from: "", to: withinPeriod.join(", ") }]
               : []),
+            ...(manualEditsReplaced.length > 0
+              ? [{ field: "Ediciones manuales reemplazadas", from: manualEditsReplaced.join(" | "), to: "Cálculo actual" }]
+              : []),
           ],
         },
       )
-    } catch (error) {
-      console.error("Error calculating payroll:", error)
-      toast.error("Error al calcular la nómina")
-    } finally {
-      setCalculating(false)
-    }
   }
 
   const handleApprovePayroll = async () => {
@@ -1920,7 +1972,7 @@ export default function PayrollDetailPage({
         period.id,
         "entry_edited",
         `Renglón modificado: ${updatedEntry.staff.first_name} ${updatedEntry.staff.last_name}`,
-        { changes: entryChanges },
+        { staff_id: updatedEntry.staff_id, changes: entryChanges },
       )
     }
 
@@ -2524,6 +2576,66 @@ export default function PayrollDetailPage({
           {savedSnapshot && <PayrollPreviewDiff saved={savedSnapshot} preview={entries} />}
         </div>
       )}
+
+      <Dialog
+        open={!!recalcReview}
+        onOpenChange={(open) => {
+          if (!open && !calculating) setRecalcReview(null)
+        }}
+      >
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Revisar recálculo</DialogTitle>
+            <DialogDescription>
+              Los renglones se rearmaron con los datos actuales, igual que en la vista previa. No se guarda nada hasta
+              que confirmes.
+            </DialogDescription>
+          </DialogHeader>
+          {recalcReview && (
+            <div className="flex flex-col gap-4">
+              {recalcReview.manualEdits.length > 0 && (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm"
+                >
+                  <p className="font-medium">Se perderán estas ediciones manuales</p>
+                  <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    {recalcReview.manualEdits.map((m, i) => (
+                      <li key={`${m.who}-${i}`}>
+                        <span className="font-medium text-foreground">{m.who}</span>
+                        {`: ${m.detail}`}
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex items-center gap-2 pt-1">
+                    <Checkbox
+                      id="accept-manual-loss"
+                      checked={acceptManualLoss}
+                      onCheckedChange={(v) => setAcceptManualLoss(v === true)}
+                    />
+                    <Label htmlFor="accept-manual-loss" className="text-sm font-normal">
+                      Entiendo que se reemplazarán por el cálculo actual
+                    </Label>
+                  </div>
+                </div>
+              )}
+              <PayrollPreviewDiff saved={recalcReview.saved} preview={recalcReview.fresh} />
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRecalcReview(null)} disabled={calculating}>
+              Cancelar
+            </Button>
+            <Button
+              onClick={confirmRecalculation}
+              disabled={calculating || (!!recalcReview?.manualEdits.length && !acceptManualLoss)}
+            >
+              {calculating && <Spinner className="mr-2 h-4 w-4" />}
+              Guardar recálculo
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <TerminationAlert
         startDate={period.start_date}
