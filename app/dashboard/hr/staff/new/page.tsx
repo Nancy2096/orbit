@@ -418,7 +418,7 @@ const { data: insertedStaff, error: insertError } = await supabase.from("staff")
   contract_type: formData.contract_type,
   contract_type_id: formData.contract_type_id || null,
   hourly_cost: formData.contract_type === "commission" ? 0 : (parseFloat(formData.hourly_cost) || 0),
-      monthly_salary: formData.contract_type === "commission" ? 0 : (parseFloat(formData.monthly_salary) || 0),
+      monthly_salary: parseFloat(formData.monthly_salary) || 0,
       currency_id: formData.currency_id || null,
       payment_frequency: formData.contract_type === "commission" ? "monthly" : (formData.payment_frequency || "biweekly"),
       commission_percentage: (formData.contract_type === "commission" || formData.contract_type === "full_time_variable") ? (parseFloat(formData.commission_percentage) || 0) : 0,

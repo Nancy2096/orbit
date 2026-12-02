@@ -544,11 +544,10 @@ hire_date: formData.hire_date || null,
   birth_date: formData.birth_date || null,
   contract_type: formData.contract_type,
   contract_type_id: formData.contract_type_id || null,
-        hourly_cost: formData.contract_type === "commission" ? 0 : computedHourlyCost,
-      monthly_salary: formData.contract_type === "commission" ? 0 : (parseFloat(formData.monthly_salary) || 0),
+      // Salario, costo por hora y comisión no se envían desde Personal: solo se
+      // editan en Sueldos y salarios, que registra cada cambio en la bitácora.
+      // Antes se forzaban a 0 para contratos por comisión sin dejar registro.
       currency_id: formData.currency_id || null,
-      commission_percentage: (formData.contract_type === "commission" || formData.contract_type === "full_time_variable") ? (parseFloat(formData.commission_percentage) || 0) : 0,
-      commission_type: (formData.contract_type === "commission" || formData.contract_type === "full_time_variable") ? formData.commission_type : "none",
   is_billable: formData.is_billable,
   is_active: formData.employment_status === "active",
   employment_status: formData.employment_status,
@@ -1332,9 +1331,29 @@ hire_date: formData.hire_date || null,
                           />
                         </Field>
                       </div>
-                      <p className="text-sm text-muted-foreground">
-                        Los comisionistas no tienen salario fijo. Sus ingresos se calculan según el porcentaje de comisión sobre ventas o ingresos.
-                      </p>
+                      <div className="grid grid-cols-2 gap-4">
+                        <Field>
+                          <FieldLabel htmlFor="monthly_salary_commission">Salario mensual base</FieldLabel>
+                          <Input
+                            id="monthly_salary_commission"
+                            type="number"
+                            value={formData.monthly_salary}
+                            placeholder="0.00"
+                            disabled
+                            className="bg-muted cursor-not-allowed"
+                          />
+                        </Field>
+                      </div>
+                      {(Number.parseFloat(formData.monthly_salary) || 0) > 0 ? (
+                        <p role="status" className="flex items-start gap-2 text-sm text-muted-foreground">
+                          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
+                          Este colaborador tiene contrato por comisión y además un salario base. Se pagará en nómina junto con sus comisiones. Si no corresponde, ajústalo en Sueldos y salarios.
+                        </p>
+                      ) : (
+                        <p className="text-sm text-muted-foreground">
+                          Sin salario base: sus ingresos se calculan solo con el porcentaje de comisión sobre ventas o ingresos.
+                        </p>
+                      )}
                     </>
                   ) : formData.contract_type === "full_time_variable" ? (
                     <>
