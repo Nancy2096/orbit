@@ -8,7 +8,10 @@ select l.loan_number, s.first_name || ' ' || s.last_name colaborador, l.principa
  where l.loan_number = 'PR-2026-0002';
 
 -- 2) Comisiones de Paulina por PAG-2026-00078.
-select cm.id, cm.description, cm.commission_amount, cm.status, cm.period_date, cm.paid_outside_payroll
+--    period_date pasa a 15/11 para que el código actual (que incluye comisiones
+--    aprobadas o pagadas por period_date) no las meta en la 2da quincena.
+select cm.id, cm.description, cm.commission_amount, cm.status, cm.period_date, date '2026-11-15' nueva_period_date,
+       cm.paid_outside_payroll
   from commissions cm join payments p on p.id = cm.payment_id
  where p.payment_number = 'PAG-2026-00078'
    and cm.id in ('0f20d648-8bca-4308-9519-b7dddcb0d235', 'c2ff6d15-b770-4ee0-968e-108d8e7491e5');
@@ -23,6 +26,7 @@ with u as (
   update commissions
      set status = 'paid',
          paid_at = timestamptz '2026-11-15 12:00:00-06',
+         period_date = date '2026-11-15',
          paid_outside_payroll = true,
          paid_outside_reason = 'Pagada en la 1ra quincena de noviembre, fuera del cálculo automático',
          paid_outside_marked_at = now(),
@@ -46,7 +50,7 @@ commit;
 -- update loans set disburse_in_payroll_date = null, updated_at = now()
 --  where loan_number = 'PR-2026-0002' and disbursed_at is null;
 -- update commissions
---    set status = 'pending', paid_at = null, paid_outside_payroll = false, paid_outside_reason = null,
+--    set status = 'pending', paid_at = null, period_date = date '2026-11-30', paid_outside_payroll = false, paid_outside_reason = null,
 --        paid_outside_by = null, paid_outside_marked_at = null, updated_at = now()
 --  where id in ('0f20d648-8bca-4308-9519-b7dddcb0d235', 'c2ff6d15-b770-4ee0-968e-108d8e7491e5');
 -- delete from finance_history where action = 'commission_paid_outside_payroll'
