@@ -160,7 +160,37 @@ interface CommissionItem {
   period_date: string | null
   created_at: string
   status: string
+  // Comisión de servicios: generada por un pago de cliente. Sin payment_id es de citas.
+  payment_id?: string | null
 }
+
+type CommissionKind = "appointments" | "services"
+const isServiceCommission = (c: CommissionItem) => !!c.payment_id
+const commissionKindLabels: Record<CommissionKind, string> = {
+  appointments: "Comisiones citas",
+  services: "Comisiones servicios",
+}
+const commissionsOfKind = (e: PayrollEntry, kind: CommissionKind) =>
+  (e.commissionItems || []).filter((c) => (kind === "services") === isServiceCommission(c))
+const commissionTotalOfKind = (e: PayrollEntry, kind: CommissionKind) => {
+  const items = e.commissionItems || []
+  // Nóminas antiguas guardadas sin desglose: todo el total cuenta como citas.
+  if (items.length === 0) return kind === "appointments" ? Number(e.commissions || 0) : 0
+  const servicesTotal = items.filter(isServiceCommission).reduce((s, c) => s + Number(c.commission_amount || 0), 0)
+  // Ajustes manuales al total se atribuyen a citas para que ambas columnas sumen el total.
+  return kind === "services" ? servicesTotal : Number(e.commissions || 0) - servicesTotal
+}
+
+// Préstamo que se entrega al colaborador a través de esta nómina (suma al neto, no al bruto).
+interface LoanDisbursementItem {
+  loan_id: string
+  loan_number: string | null
+  loan_type: string | null
+  amount: number
+  disburse_date: string | null
+}
+
+const loanDisbursementsOf = (e: { loanDisbursements?: number | null }) => Number(e.loanDisbursements || 0)
 
 interface LoanDeductionItem {
   loan_id: string
@@ -210,6 +240,9 @@ interface PayrollEntry {
   // Descuento de préstamos (del apartado Préstamos) aplicable a este periodo.
   loanDeductions: number
   loanItems: LoanDeductionItem[]
+  // Préstamos entregados en esta nómina: se suman al neto, no al bruto.
+  loanDisbursements?: number
+  loanDisbursementItems?: LoanDisbursementItem[]
   deductions: number
   taxes: number
   gross_pay: number
@@ -278,6 +311,7 @@ export default function PayrollDetailPage({
   const [editingEntry, setEditingEntry] = useState<PayrollEntry | null>(null)
   const [showEditDialog, setShowEditDialog] = useState(false)
   const [commissionDetailEntry, setCommissionDetailEntry] = useState<PayrollEntry | null>(null)
+  const [commissionDetailKind, setCommissionDetailKind] = useState<CommissionKind>("appointments")
   const [loanDetailEntry, setLoanDetailEntry] = useState<PayrollEntry | null>(null)
   const [includeGlobalStaff, setIncludeGlobalStaff] = useState(false)
   const [showConfigDialog, setShowConfigDialog] = useState(false)
@@ -648,6 +682,8 @@ export default function PayrollDetailPage({
       // Descuentos de préstamos activos (del apartado Préstamos) por colaborador.
       const loanDeductionsByStaff: Record<string, number> = {}
       const loanItemsByStaff: Record<string, LoanDeductionItem[]> = {}
+      const loanDisbursementsByStaff: Record<string, number> = {}
+      const loanDisbursementItemsByStaff: Record<string, LoanDisbursementItem[]> = {}
 
       const start = periodData.start_date // YYYY-MM-DD
       const end = periodData.end_date // YYYY-MM-DD
@@ -701,15 +737,14 @@ export default function PayrollDetailPage({
             .in("status", ["approved", "paid"]),
           supabase
             .from("commissions")
-            .select("id, staff_id, commission_type, description, base_amount, commission_percentage, commission_amount, currency_id, status, period_date, created_at, paid_at")
+            // "*" para tolerar columnas nuevas (payment_id, paid_outside_payroll) antes de aplicar su SQL.
+            .select("*")
             .in("staff_id", staffIds)
             .in("status", ["approved", "paid"]),
-          // Préstamos vigentes (activos/aprobados) con saldo pendiente.
+          // Préstamos vigentes (activos/aprobados): descuentos y entregas en nómina.
           supabase
             .from("loans")
-            .select(
-              "id, staff_id, loan_number, loan_type, payment_amount, number_of_payments, payments_made, amount_paid, remaining_balance, status, start_date, payment_frequency",
-            )
+            .select("*")
             .in("staff_id", staffIds)
             .in("status", ["active", "approved"]),
           supabase
@@ -806,6 +841,8 @@ export default function PayrollDetailPage({
           // En una nómina ya pagada solo se incluye si la comisión realmente se
           // pagó; las pendientes/aprobadas no formaron parte de ese pago.
           if (isPaidPeriod && c.status !== "paid") continue
+          // Pagada fuera de la nómina (RH → Comisiones): ya no entra en ninguna nómina.
+          if (c.paid_outside_payroll) continue
           // Colaborador mensual: la comisión de citas se acumula al pago mensual
           // (todo el mes) y no aparece en cada quincena. Los demás (quincenal/
           // semanal) mantienen la atribución por periodo.
@@ -827,11 +864,30 @@ export default function PayrollDetailPage({
             period_date: c.period_date,
             created_at: c.created_at,
             status: c.status,
+            payment_id: c.payment_id ?? null,
             ...conversionFields(commConv),
           })
         }
 
         for (const l of loansRes.data || []) {
+          // Entrega: en la nómina cuyo periodo incluye "Entregar en la nómina de".
+          // Una nómina pagada solo muestra la entrega que ella misma registró.
+          const disbursedHere = !!l.disbursed_payroll_period_id && l.disbursed_payroll_period_id === periodData.id
+          const pendingDisbursement =
+            !isPaidPeriod && !l.disbursed_at && !!l.disburse_in_payroll_date && inPeriod(l.disburse_in_payroll_date, null)
+          const disbursedAmount = Number(l.principal_amount || 0)
+          if ((disbursedHere || pendingDisbursement) && disbursedAmount > 0) {
+            loanDisbursementsByStaff[l.staff_id] = (loanDisbursementsByStaff[l.staff_id] || 0) + disbursedAmount
+            if (!loanDisbursementItemsByStaff[l.staff_id]) loanDisbursementItemsByStaff[l.staff_id] = []
+            loanDisbursementItemsByStaff[l.staff_id].push({
+              loan_id: l.id,
+              loan_number: l.loan_number,
+              loan_type: l.loan_type,
+              amount: disbursedAmount,
+              disburse_date: l.disburse_in_payroll_date ?? null,
+            })
+          }
+
           if (!loanStartedByPeriodEnd(l.start_date, end)) continue
           if (!loanDueInPeriod(l.payment_frequency, periodData.period_type, start)) continue
           const remaining = Number(l.remaining_balance ?? 0)
@@ -869,10 +925,12 @@ export default function PayrollDetailPage({
         // Deducciones fijas configuradas para el periodo (aplicadas a cada entrada).
         const deductions = config.otherDeductions
         const loanDeductions = loanDeductionsByStaff[staff.id] || 0
+        const loanDisbursements = loanDisbursementsByStaff[staff.id] || 0
         const grossPay = baseSalary + bonuses + commissions + finiquito
         // Impuestos según la config guardada del periodo.
         const taxes = grossPay * ((config.taxRate + config.imssRate + config.isrRate) / 100)
-        const netPay = grossPay - deductions - loanDeductions - taxes
+        // La entrega de un préstamo no es ingreso: no va al bruto ni a impuestos, solo al neto.
+        const netPay = grossPay - deductions - loanDeductions + loanDisbursements - taxes
 
         return {
           staff_id: staff.id,
@@ -885,6 +943,8 @@ export default function PayrollDetailPage({
           finiquito: finiquito,
           loanDeductions: loanDeductions,
           loanItems: loanItemsByStaff[staff.id] || [],
+          loanDisbursements,
+          loanDisbursementItems: loanDisbursementItemsByStaff[staff.id] || [],
           deductions: deductions,
           taxes: taxes,
           gross_pay: grossPay,
@@ -1113,7 +1173,7 @@ export default function PayrollDetailPage({
         const taxes = grossPay * totalTaxRate
         const totalDeductions = entry.deductions + payrollConfig.otherDeductions
         // El descuento de préstamos se resta además de deducciones e impuestos.
-        const netPay = grossPay - totalDeductions - entry.loanDeductions - taxes
+        const netPay = grossPay - totalDeductions - entry.loanDeductions + loanDisbursementsOf(entry) - taxes
 
         return {
           ...entry,
@@ -1663,6 +1723,26 @@ export default function PayrollDetailPage({
         }
       }
 
+      // Préstamos entregados en esta nómina: quedan registrados como entregados
+      // con la fecha de pago de la nómina. Cancelar la nómina o el pago del
+      // colaborador lo revierte (_payroll_release_staff_items).
+      const disbursementsToRecord = entries.flatMap((e) => e.loanDisbursementItems || []).filter((d) => d.amount > 0)
+      if (disbursementsToRecord.length > 0) {
+        const disbursedOn = snapToPayday(period.end_date)
+        for (const d of disbursementsToRecord) {
+          const { error: disbError } = await supabase
+            .from("loans")
+            .update({
+              disbursed_at: disbursedOn,
+              disbursed_payroll_period_id: period.id,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", d.loan_id)
+            .is("disbursed_at", null)
+          if (disbError) console.error("Error registering loan disbursement:", disbError)
+        }
+      }
+
       // Los movimientos bancarios ya no se crean aquí: se crean por colaborador
       // cuando tiene comprobante y fecha real de pago (conciliación).
       setPeriod({ ...period, status: "paid" })
@@ -1775,7 +1855,8 @@ export default function PayrollDetailPage({
     const totalTaxRate = (payrollConfig.taxRate + payrollConfig.imssRate + payrollConfig.isrRate) / 100
     const grossPay = editingEntry.base_salary + editingEntry.bonuses + editingEntry.commissions + editingEntry.finiquito
     const taxes = grossPay * totalTaxRate
-    const netPay = grossPay - editingEntry.deductions - editingEntry.loanDeductions - taxes
+    const netPay =
+      grossPay - editingEntry.deductions - editingEntry.loanDeductions + loanDisbursementsOf(editingEntry) - taxes
 
     const updatedEntry = {
       ...editingEntry,
@@ -1934,9 +2015,11 @@ export default function PayrollDetailPage({
           Puesto: e.staff.position || "",
           "Salario Base": round2(e.base_salary),
           Bonos: round2(e.bonuses),
-          "Comisiones Citas": round2(e.commissions),
+          "Comisiones citas": round2(commissionTotalOfKind(e, "appointments")),
+          "Comisiones servicios": round2(commissionTotalOfKind(e, "services")),
           Finiquito: round2(e.finiquito),
-          Préstamos: round2(e.loanDeductions),
+          "Préstamo entregado": round2(loanDisbursementsOf(e)),
+          Préstamos: round2(-e.loanDeductions),
           Deducciones: round2(e.deductions),
           Impuestos: round2(e.taxes),
           Bruto: round2(e.gross_pay),
@@ -1960,9 +2043,11 @@ export default function PayrollDetailPage({
           Puesto: "",
           "Salario Base": sum((e) => e.base_salary),
           Bonos: sum((e) => e.bonuses),
-          "Comisiones Citas": sum((e) => e.commissions),
+          "Comisiones citas": sum((e) => commissionTotalOfKind(e, "appointments")),
+          "Comisiones servicios": sum((e) => commissionTotalOfKind(e, "services")),
           Finiquito: sum((e) => e.finiquito),
-          Préstamos: sum((e) => e.loanDeductions),
+          "Préstamo entregado": sum((e) => loanDisbursementsOf(e)),
+          Préstamos: sum((e) => -e.loanDeductions),
           Deducciones: sum((e) => e.deductions),
           Impuestos: sum((e) => e.taxes),
           Bruto: sum((e) => e.gross_pay),
@@ -2015,6 +2100,7 @@ export default function PayrollDetailPage({
           for (const c of items) {
             comisiones.push({
               Colaborador: staffName(e),
+              Grupo: commissionKindLabels[isServiceCommission(c) ? "services" : "appointments"],
               Tipo: commissionTypeLabels[c.commission_type] || c.commission_type,
               Descripción: c.description || "",
               Base: c.base_amount ?? "",
@@ -2029,6 +2115,7 @@ export default function PayrollDetailPage({
           // total aplicado para no perder el registro en el XLS.
           comisiones.push({
             Colaborador: staffName(e),
+            Grupo: "",
             Tipo: "",
             Descripción: "Comisión aplicada en el periodo",
             Base: "",
@@ -2090,10 +2177,24 @@ export default function PayrollDetailPage({
       // Préstamos descontados en el periodo (mismo detalle del diálogo).
       const prestamos: Record<string, unknown>[] = []
       for (const e of entries) {
+        for (const d of e.loanDisbursementItems || []) {
+          prestamos.push({
+            Colaborador: staffName(e),
+            "No. préstamo": d.loan_number || "",
+            Movimiento: "Entrega",
+            Tipo: "",
+            Parcialidad: "",
+            "Descuento del periodo": "",
+            Entregado: round2(d.amount),
+            "Pagado a la fecha": "",
+            "Saldo pendiente": "",
+          })
+        }
         for (const l of e.loanItems || []) {
           prestamos.push({
             Colaborador: staffName(e),
             "No. préstamo": l.loan_number || "",
+            Movimiento: "Descuento",
             Tipo: l.loan_type || "",
             Parcialidad: `${l.payment_number} de ${l.number_of_payments}`,
             "Descuento del periodo": round2(l.amount),
@@ -2639,10 +2740,23 @@ export default function PayrollDetailPage({
                 <span className="font-semibold">
                   {formatCurrency(entries.reduce((sum, e) => sum + e.commissions, 0))}
                 </span>{" "}
-                en <span className="font-medium">Comisiones Citas</span> (aprobadas o pagadas) que
-                caen dentro de este periodo. Las comisiones se pagan{" "}
-                <span className="font-medium">quincenalmente</span>. Haz clic en el monto de un colaborador para ver el
-                desglose.
+                en comisiones (aprobadas o pagadas) que caen dentro de este periodo, separadas en{" "}
+                <span className="font-medium">Comisiones citas</span> y{" "}
+                <span className="font-medium">Comisiones servicios</span> (pagos de clientes). Haz clic en el monto de
+                un colaborador para ver el desglose.
+              </p>
+            </div>
+          )}
+          {entries.some((e) => (e.loanDisbursementItems || []).length > 0) && (
+            <div className="mb-4 flex items-start gap-3 rounded-lg border border-green-200 bg-green-50 p-3 dark:border-green-900 dark:bg-green-950/20">
+              <DollarSign className="mt-0.5 h-4 w-4 shrink-0 text-green-600" />
+              <p className="text-sm text-green-800 dark:text-green-200">
+                Se entregan{" "}
+                <span className="font-semibold">
+                  {formatCurrency(entries.reduce((sum, e) => sum + loanDisbursementsOf(e), 0))}
+                </span>{" "}
+                en <span className="font-medium">Préstamos</span> a través de esta nómina. Se suman al neto a pagar,
+                no al bruto. Al marcar la nómina como pagada quedan registrados como entregados.
               </p>
             </div>
           )}
@@ -2673,7 +2787,8 @@ export default function PayrollDetailPage({
                   <TableHead>Puesto</TableHead>
                   <TableHead className="text-right">Salario Base</TableHead>
                   <TableHead className="text-right">Bonos</TableHead>
-                  <TableHead className="text-right">Comisiones Citas</TableHead>
+                  <TableHead className="text-right">Comisiones citas</TableHead>
+                  <TableHead className="text-right">Comisiones servicios</TableHead>
                   <TableHead className="text-right">Finiquito</TableHead>
                   <TableHead className="text-right">Préstamos</TableHead>
                   <TableHead className="text-right">Deducciones</TableHead>
@@ -2750,23 +2865,32 @@ export default function PayrollDetailPage({
                           )
                         })}
                     </TableCell>
-                    <TableCell className="text-right text-blue-600">
-                      {entry.commissionItems.length > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => setCommissionDetailEntry(entry)}
-                          className="inline-flex items-center gap-1 underline decoration-dotted underline-offset-2 hover:text-blue-800"
-                          title="Ver detalle de comisiones"
-                        >
-                          {formatCurrency(entry.commissions)}
-                          <Badge variant="secondary" className="text-[10px]">
-                            {entry.commissionItems.length}
-                          </Badge>
-                        </button>
-                      ) : (
-                        formatCurrency(entry.commissions)
-                      )}
-                    </TableCell>
+                    {(["appointments", "services"] as const).map((kind) => {
+                      const items = commissionsOfKind(entry, kind)
+                      const total = commissionTotalOfKind(entry, kind)
+                      return (
+                        <TableCell key={kind} className="text-right text-blue-600">
+                          {items.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCommissionDetailKind(kind)
+                                setCommissionDetailEntry(entry)
+                              }}
+                              className="inline-flex items-center gap-1 underline decoration-dotted underline-offset-2 hover:text-blue-800"
+                              title={`Ver detalle de ${commissionKindLabels[kind].toLowerCase()}`}
+                            >
+                              {formatCurrency(total)}
+                              <Badge variant="secondary" className="text-[10px]">
+                                {items.length}
+                              </Badge>
+                            </button>
+                          ) : (
+                            formatCurrency(total)
+                          )}
+                        </TableCell>
+                      )
+                    })}
                     <TableCell className="text-right">
                       {entry.finiquito > 0 ? (
                         <span className="font-medium text-amber-600">{formatCurrency(entry.finiquito)}</span>
@@ -2774,12 +2898,24 @@ export default function PayrollDetailPage({
                         <span className="text-muted-foreground">—</span>
                       )}
                     </TableCell>
-                    <TableCell className="text-right text-red-600">
+                    <TableCell className="text-right">
+                      {(entry.loanDisbursementItems || []).map((d) => (
+                        <button
+                          key={`d-${d.loan_id}`}
+                          type="button"
+                          onClick={() => setLoanDetailEntry(entry)}
+                          className="block w-full text-right text-green-600 underline decoration-dotted underline-offset-2 hover:text-green-800"
+                          title="Préstamo entregado en esta nómina (se suma al neto, no al bruto)"
+                        >
+                          +{formatCurrency(d.amount)}
+                          <span className="ml-1 text-xs text-muted-foreground">{d.loan_number || "Préstamo"}</span>
+                        </button>
+                      ))}
                       {entry.loanItems.length > 0 ? (
                         <button
                           type="button"
                           onClick={() => setLoanDetailEntry(entry)}
-                          className="inline-flex items-center gap-1 underline decoration-dotted underline-offset-2 hover:text-red-800"
+                          className="inline-flex items-center gap-1 text-red-600 underline decoration-dotted underline-offset-2 hover:text-red-800"
                           title="Ver detalle de préstamos"
                         >
                           -{formatCurrency(entry.loanDeductions)}
@@ -2788,10 +2924,10 @@ export default function PayrollDetailPage({
                           </Badge>
                         </button>
                       ) : entry.loanDeductions > 0 ? (
-                        `-${formatCurrency(entry.loanDeductions)}`
-                      ) : (
+                        <span className="text-red-600">{`-${formatCurrency(entry.loanDeductions)}`}</span>
+                      ) : (entry.loanDisbursementItems || []).length === 0 ? (
                         <span className="text-muted-foreground">—</span>
-                      )}
+                      ) : null}
                     </TableCell>
                     <TableCell className="text-right text-red-600">-{formatCurrency(entry.deductions)}</TableCell>
                     <TableCell className="text-right text-red-600">-{formatCurrency(entry.taxes)}</TableCell>
@@ -3100,6 +3236,12 @@ export default function PayrollDetailPage({
                     <span className="text-red-600">-{formatCurrency(editingEntry.loanDeductions)}</span>
                   </div>
                 )}
+                {loanDisbursementsOf(editingEntry) > 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span>Préstamo entregado:</span>
+                    <span className="text-green-600">+{formatCurrency(loanDisbursementsOf(editingEntry))}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-sm">
                   <span>Deducciones:</span>
                   <span className="text-red-600">-{formatCurrency(editingEntry.deductions)}</span>
@@ -3111,6 +3253,7 @@ export default function PayrollDetailPage({
                       (editingEntry.base_salary + editingEntry.bonuses + editingEntry.commissions + editingEntry.finiquito) * (1 - (payrollConfig.taxRate + payrollConfig.imssRate + payrollConfig.isrRate) / 100) 
                       - editingEntry.deductions
                       - editingEntry.loanDeductions
+                      + loanDisbursementsOf(editingEntry)
                     )}
                   </span>
                 </div>
@@ -3152,16 +3295,18 @@ export default function PayrollDetailPage({
       <Dialog open={!!commissionDetailEntry} onOpenChange={(open) => !open && setCommissionDetailEntry(null)}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Detalle de comisiones</DialogTitle>
+            <DialogTitle>Detalle de {commissionKindLabels[commissionDetailKind].toLowerCase()}</DialogTitle>
             <DialogDescription>
-              {commissionDetailEntry?.staff.first_name} {commissionDetailEntry?.staff.last_name} · Comisiones del
-              apartado Comercial incluidas en esta quincena
+              {commissionDetailEntry?.staff.first_name} {commissionDetailEntry?.staff.last_name} ·{" "}
+              {commissionDetailKind === "services"
+                ? "Comisiones generadas por pagos de clientes incluidas en este periodo"
+                : "Comisiones de citas incluidas en este periodo"}
             </DialogDescription>
           </DialogHeader>
           {commissionDetailEntry && (
             <div className="space-y-3">
               <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
-                {commissionDetailEntry.commissionItems.map((item) => (
+                {commissionsOfKind(commissionDetailEntry, commissionDetailKind).map((item) => (
                   <div
                     key={item.id}
                     className="flex items-start justify-between gap-3 rounded-lg border border-border p-3"
@@ -3205,8 +3350,10 @@ export default function PayrollDetailPage({
                 ))}
               </div>
               <div className="flex items-center justify-between border-t pt-3 font-bold">
-                <span>Total comisiones</span>
-                <span className="text-blue-600">{formatCurrency(commissionDetailEntry.commissions)}</span>
+                <span>Total {commissionKindLabels[commissionDetailKind].toLowerCase()}</span>
+                <span className="text-blue-600">
+                  {formatCurrency(commissionTotalOfKind(commissionDetailEntry, commissionDetailKind))}
+                </span>
               </div>
             </div>
           )}
@@ -3224,13 +3371,34 @@ export default function PayrollDetailPage({
           <DialogHeader>
             <DialogTitle>Detalle de préstamos</DialogTitle>
             <DialogDescription>
-              {loanDetailEntry?.staff.first_name} {loanDetailEntry?.staff.last_name} · Parcialidades de préstamos a
-              descontar en este periodo
+              {loanDetailEntry?.staff.first_name} {loanDetailEntry?.staff.last_name} · Préstamos entregados y
+              parcialidades a descontar en este periodo
             </DialogDescription>
           </DialogHeader>
           {loanDetailEntry && (
             <div className="space-y-3">
               <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                {(loanDetailEntry.loanDisbursementItems || []).map((d) => (
+                  <div
+                    key={`d-${d.loan_id}`}
+                    className="flex items-start justify-between gap-3 rounded-lg border border-border p-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline" className="text-xs">
+                          {d.loan_number || "Préstamo"}
+                        </Badge>
+                        <Badge variant="secondary" className="text-[10px]">
+                          Entrega
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Se suma al neto a pagar; no cuenta como ingreso en el bruto.
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-medium text-green-600">+{formatCurrency(d.amount)}</span>
+                  </div>
+                ))}
                 {loanDetailEntry.loanItems.map((item) => (
                   <div
                     key={item.loan_id}
@@ -3257,6 +3425,12 @@ export default function PayrollDetailPage({
                 <span>Total a descontar</span>
                 <span className="text-red-600">-{formatCurrency(loanDetailEntry.loanDeductions)}</span>
               </div>
+              {loanDisbursementsOf(loanDetailEntry) > 0 && (
+                <div className="flex items-center justify-between font-bold">
+                  <span>Total entregado</span>
+                  <span className="text-green-600">+{formatCurrency(loanDisbursementsOf(loanDetailEntry))}</span>
+                </div>
+              )}
             </div>
           )}
           <DialogFooter>

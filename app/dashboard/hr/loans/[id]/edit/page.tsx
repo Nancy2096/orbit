@@ -46,6 +46,8 @@ export default function EditLoanPage({ params }: { params: Promise<{ id: string 
     payment_frequency: "monthly",
     request_date: "",
     start_date: "",
+    disburse_in_payroll_date: "",
+    disbursed_at: "",
     notes: "",
   })
 
@@ -87,6 +89,8 @@ export default function EditLoanPage({ params }: { params: Promise<{ id: string 
         payment_frequency: data.payment_frequency ?? "monthly",
         request_date: data.request_date ?? "",
         start_date: data.start_date ?? "",
+        disburse_in_payroll_date: data.disburse_in_payroll_date ?? "",
+        disbursed_at: data.disbursed_at ?? "",
         notes: data.notes ?? "",
       })
       setLoading(false)
@@ -116,6 +120,9 @@ export default function EditLoanPage({ params }: { params: Promise<{ id: string 
           payment_frequency: formData.payment_frequency,
           request_date: formData.request_date || null,
           start_date: formData.start_date || null,
+          ...(formData.disbursed_at
+            ? {}
+            : { disburse_in_payroll_date: formData.disburse_in_payroll_date || null }),
           notes: formData.notes || null,
           updated_at: new Date().toISOString(),
         })
@@ -309,13 +316,31 @@ export default function EditLoanPage({ params }: { params: Promise<{ id: string 
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <Label>Fecha de Inicio de Pagos</Label>
-                  <Input
-                    type="date"
-                    value={formData.start_date}
-                    onChange={(e) => setFormData({ ...formData, start_date: e.target.value })}
-                  />
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="disburse_in_payroll_date">Entregar en la nómina de</Label>
+                    <Input
+                      id="disburse_in_payroll_date"
+                      type="date"
+                      value={formData.disburse_in_payroll_date}
+                      disabled={!!formData.disbursed_at}
+                      onChange={(e) => setFormData({ ...formData, disburse_in_payroll_date: e.target.value })}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      {formData.disbursed_at
+                        ? `Entregado el ${formData.disbursed_at}; no se puede cambiar.`
+                        : "Se suma al neto de la nómina cuyo periodo incluya esta fecha."}
+                    </p>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="start_date">Fecha de Inicio de Descuentos</Label>
+                    <Input
+                      id="start_date"
+                      type="date"
+                      value={formData.start_date}
+                      onChange={(e) => setFormData({ ...formData, start_date: e.target.value })}
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-2">
