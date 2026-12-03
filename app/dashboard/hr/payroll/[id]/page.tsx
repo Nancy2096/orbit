@@ -163,6 +163,14 @@ interface CommissionItem {
   status: string
   // Comisión de servicios: generada por un pago de cliente. Sin payment_id es de citas.
   payment_id?: string | null
+  client_name?: string | null
+  invoice_number?: string | null
+  payment_number?: string | null
+  service_name?: string | null
+  original_amount?: number
+  currency_code?: string
+  exchange_rate?: number | null
+  missing_rate?: boolean
 }
 
 type CommissionKind = "appointments" | "services"
@@ -776,7 +784,9 @@ export default function PayrollDetailPage({
           supabase
             .from("commissions")
             // "*" para tolerar columnas nuevas (payment_id, paid_outside_payroll) antes de aplicar su SQL.
-            .select("*")
+            .select(
+              "*, client:clients(company_name), payment:payments(payment_number, invoice:invoices(invoice_number)), account_service:account_services(custom_name, service:services(name))",
+            )
             .in("staff_id", staffIds)
             .in("status", ["approved", "paid"]),
           // Préstamos vigentes (activos/aprobados): descuentos y entregas en nómina.
@@ -903,6 +913,10 @@ export default function PayrollDetailPage({
             created_at: c.created_at,
             status: c.status,
             payment_id: c.payment_id ?? null,
+            client_name: c.client?.company_name ?? null,
+            invoice_number: c.payment?.invoice?.invoice_number ?? null,
+            payment_number: c.payment?.payment_number ?? c.source_payment_number ?? null,
+            service_name: c.account_service?.custom_name || c.account_service?.service?.name || null,
             ...conversionFields(commConv),
           })
         }
@@ -2155,6 +2169,11 @@ export default function PayrollDetailPage({
               Grupo: commissionKindLabels[isServiceCommission(c) ? "services" : "appointments"],
               Tipo: commissionTypeLabels[c.commission_type] || c.commission_type,
               Descripción: c.description || "",
+              Cliente: c.client_name || "",
+              Factura: c.invoice_number || "",
+              "Folio pago": c.payment_number || "",
+              Servicio: c.service_name || "",
+              "Monto original": c.currency_code ? `${c.currency_code} ${(c.original_amount ?? 0).toFixed(2)}` : "",
               Base: c.base_amount ?? "",
               "Porcentaje (%)": c.commission_percentage ?? "",
               Monto: c.commission_amount,
@@ -3437,6 +3456,27 @@ export default function PayrollDetailPage({
                       </div>
                       {item.description && (
                         <p className="mt-1 truncate text-sm text-muted-foreground">{item.description}</p>
+                      )}
+                      {isServiceCommission(item) && (
+                        <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 text-xs text-muted-foreground">
+                          <dt>Cliente</dt>
+                          <dd className="truncate text-foreground">{item.client_name || "—"}</dd>
+                          <dt>Factura</dt>
+                          <dd className="truncate text-foreground">
+                            {item.invoice_number || "—"}
+                            {item.payment_number ? ` · ${item.payment_number}` : ""}
+                          </dd>
+                          <dt>Servicio</dt>
+                          <dd className="truncate text-foreground">{item.service_name || "—"}</dd>
+                          <dt>Original</dt>
+                          <dd className="text-foreground">
+                            {item.currency_code
+                              ? `${item.currency_code} ${(item.original_amount ?? 0).toFixed(2)} × ${
+                                  item.missing_rate ? "sin tipo de cambio" : `TC ${item.exchange_rate}`
+                                }`
+                              : `MXN ${Number(item.commission_amount).toFixed(2)}`}
+                          </dd>
+                        </dl>
                       )}
                       {/* Registro de cómo se llegó al monto: base × porcentaje. */}
                       {item.base_amount != null && item.commission_percentage != null ? (

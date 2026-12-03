@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
+import { formatMoneyCode, totalsByCurrency, type CurrencyTotal } from "@/lib/commission-money"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import {
   Table,
@@ -50,6 +51,7 @@ interface CommissionRow {
   commission: number
   paymentDate: string | null
   currencySymbol: string
+  currencyCode: string
 }
 
 export default function ClientCommissionsPage() {
@@ -260,6 +262,7 @@ export default function ClientCommissionsPage() {
         const base = Number(inv.paid_amount ?? 0) || Number(inv.total_amount ?? 0)
         const currency = inv.currency_id ? currencies.get(inv.currency_id) : null
         const currencySymbol = currency?.symbol || "$"
+        const currencyCode = currency?.code || "MXN"
 
         let commissioners: any[] = []
         let sourceType: "account" | "project" = "account"
@@ -311,6 +314,7 @@ export default function ClientCommissionsPage() {
             commission: base * (percentage / 100),
             paymentDate: inv.payment_date,
             currencySymbol,
+            currencyCode,
           })
         })
       })
@@ -353,14 +357,24 @@ export default function ClientCommissionsPage() {
   }, [rows, searchTerm, roleFilter, staffFilter])
 
   const totals = useMemo(() => {
-    const totalBase = filteredRows.reduce((sum, r) => sum + r.base, 0)
-    const totalCommission = filteredRows.reduce((sum, r) => sum + r.commission, 0)
+    const totalBase = totalsByCurrency(filteredRows, (r) => r.currencyCode, (r) => r.base)
+    const totalCommission = totalsByCurrency(filteredRows, (r) => r.currencyCode, (r) => r.commission)
     const uniqueStaff = new Set(filteredRows.map((r) => r.staffName)).size
     return { totalBase, totalCommission, uniqueStaff }
   }, [filteredRows])
 
-  const formatCurrency = (amount: number, symbol = "$") =>
-    `${symbol}${new Intl.NumberFormat("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)}`
+  const formatCurrency = (amount: number, code = "MXN") => formatMoneyCode(amount, code)
+
+  const renderTotals = (list: CurrencyTotal[]) =>
+    list.length === 0 ? (
+      <div className="text-2xl font-bold">{formatCurrency(0)}</div>
+    ) : (
+      list.map((t) => (
+        <div key={t.code} className="text-2xl font-bold">
+          {formatCurrency(t.total, t.code)}
+        </div>
+      ))
+    )
 
   const formatDate = (date: string | null) => {
     if (!date) return "—"
@@ -398,7 +412,7 @@ export default function ClientCommissionsPage() {
                 <Receipt className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold">{formatCurrency(totals.totalBase)}</div>
+                {renderTotals(totals.totalBase)}
                 <p className="text-xs text-muted-foreground">Monto de facturas pagadas con comisión</p>
               </CardContent>
             </Card>
@@ -408,7 +422,7 @@ export default function ClientCommissionsPage() {
                 <DollarSign className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold">{formatCurrency(totals.totalCommission)}</div>
+                {renderTotals(totals.totalCommission)}
                 <p className="text-xs text-muted-foreground">Suma de comisiones generadas</p>
               </CardContent>
             </Card>
@@ -511,10 +525,10 @@ export default function ClientCommissionsPage() {
                           <TableCell>
                             <Badge variant="secondary">{getRoleLabel(r.role)}</Badge>
                           </TableCell>
-                          <TableCell className="text-right">{formatCurrency(r.base, r.currencySymbol)}</TableCell>
+                          <TableCell className="text-right">{formatCurrency(r.base, r.currencyCode)}</TableCell>
                           <TableCell className="text-right">{r.percentage.toFixed(2)}%</TableCell>
                           <TableCell className="text-right font-semibold">
-                            {formatCurrency(r.commission, r.currencySymbol)}
+                            {formatCurrency(r.commission, r.currencyCode)}
                           </TableCell>
                           <TableCell>{formatDate(r.paymentDate)}</TableCell>
                         </TableRow>

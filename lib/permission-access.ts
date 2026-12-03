@@ -38,6 +38,7 @@ const PATH_MODULE_ENTRIES: [string, string[]][] = [
   ["/dashboard/hr/leave-requests", ["vacations"]],
   ["/dashboard/hr/vacations", ["vacations"]],
   ["/dashboard/hr/commissions", ["commissions"]],
+  ["/dashboard/commercial/service-commissions", ["commissions"]],
   ["/dashboard/hr", ["staff", "staff_all", "staff_subordinates"]],
 
   // Finanzas

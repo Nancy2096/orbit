@@ -47,6 +47,7 @@ import { Separator } from "@/components/ui/separator"
 import { toast } from "sonner"
 import { Plus, Search, BadgePercent, DollarSign, Clock, CheckCircle, Lock, MoreHorizontal, Eye, FileText, CalendarClock, UserPlus, Pencil, Trash2 } from "lucide-react"
 import { useAgency } from "@/contexts/agency-context"
+import { formatMoneyCode, totalsByCurrency, type CurrencyTotal } from "@/lib/commission-money"
 
 interface Commission {
   id: string
@@ -94,7 +95,10 @@ interface Commission {
     id: string
     name: string
   }
+  currency?: { code: string } | null
 }
+
+const currencyOf = (c: { currency?: { code: string } | null }) => c.currency?.code || "MXN"
 
 const statusLabels: Record<string, string> = {
   pending: "Pendiente",
@@ -282,9 +286,12 @@ export default function CommissionsPage() {
           approver:users!commissions_approved_by_fkey(first_name, last_name, email),
           project:projects(id, name),
           account:accounts(id, account_name),
-          agency:agencies(id, name)
+          agency:agencies(id, name),
+          currency:currencies(code)
         `)
         .eq("agency_id", selectedAgencyId)
+        // Las comisiones por pagos de clientes viven en Comercial → Comisiones Servicios.
+        .is("payment_id", null)
         .order("created_at", { ascending: false })
 
       if (commissionsData) setCommissions(commissionsData)
@@ -446,21 +453,24 @@ export default function CommissionsPage() {
     return `${day} ${month} ${year}`
   }
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat("es-MX", {
-      style: "currency",
-      currency: "MXN",
-    }).format(amount)
-  }
+  const formatCurrency = (amount: number, code = "MXN") => formatMoneyCode(amount, code)
 
-  // Stats
-  const totalCommissions = commissions.reduce((sum, c) => sum + Number(c.commission_amount || 0), 0)
-  const pendingAmount = commissions
-    .filter((c) => c.status === "pending")
-    .reduce((sum, c) => sum + Number(c.commission_amount || 0), 0)
-  const paidAmount = commissions
-    .filter((c) => c.status === "paid")
-    .reduce((sum, c) => sum + Number(c.commission_amount || 0), 0)
+  // Totales separados por moneda: nunca se suman monedas distintas.
+  const byCurrency = (items: Commission[]) =>
+    totalsByCurrency(items, currencyOf, (c) => c.commission_amount)
+  const renderTotals = (totals: CurrencyTotal[], value: (t: CurrencyTotal) => number = (t) => t.total) =>
+    totals.length === 0 ? (
+      <div className="text-2xl font-bold">{formatCurrency(0)}</div>
+    ) : (
+      totals.map((t) => (
+        <div key={t.code} className="text-2xl font-bold">
+          {formatCurrency(value(t), t.code)}
+        </div>
+      ))
+    )
+  const allTotals = byCurrency(commissions)
+  const pendingTotals = byCurrency(commissions.filter((c) => c.status === "pending"))
+  const paidTotals = byCurrency(commissions.filter((c) => c.status === "paid"))
   const pendingCount = commissions.filter((c) => c.status === "pending").length
 
   if (agencyLoading) {
@@ -510,7 +520,7 @@ export default function CommissionsPage() {
             <BadgePercent className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{formatCurrency(totalCommissions)}</div>
+            {renderTotals(allTotals)}
             <p className="text-xs text-muted-foreground">Todas las comisiones</p>
           </CardContent>
         </Card>
@@ -520,7 +530,7 @@ export default function CommissionsPage() {
             <Clock className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{formatCurrency(pendingAmount)}</div>
+            {renderTotals(pendingTotals)}
             <p className="text-xs text-muted-foreground">{pendingCount} comisiones</p>
           </CardContent>
         </Card>
@@ -530,7 +540,7 @@ export default function CommissionsPage() {
             <CheckCircle className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{formatCurrency(paidAmount)}</div>
+            {renderTotals(paidTotals)}
             <p className="text-xs text-muted-foreground">Total pagado</p>
           </CardContent>
         </Card>
@@ -540,9 +550,7 @@ export default function CommissionsPage() {
             <DollarSign className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">
-              {formatCurrency(commissions.length > 0 ? totalCommissions / commissions.length : 0)}
-            </div>
+            {renderTotals(allTotals, (t) => (t.count > 0 ? t.total / t.count : 0))}
             <p className="text-xs text-muted-foreground">Por comisión</p>
           </CardContent>
         </Card>
@@ -644,7 +652,7 @@ export default function CommissionsPage() {
                         {commission.prospect?.company_name || commission.prospect?.contact_name || "-"}
                       </TableCell>
                       <TableCell className="text-right font-medium">
-                        {formatCurrency(Number(commission.commission_amount || 0))}
+                        {formatCurrency(Number(commission.commission_amount || 0), currencyOf(commission))}
                       </TableCell>
                       <TableCell>
                         <Badge variant={statusColors[commission.status]} className="gap-1">
@@ -816,7 +824,9 @@ export default function CommissionsPage() {
                 </div>
                 <div>
                   <p className="text-muted-foreground">Monto base</p>
-                  <p className="font-medium">{formatCurrency(Number(detailCommission.base_amount || 0))}</p>
+                  <p className="font-medium">
+                    {formatCurrency(Number(detailCommission.base_amount || 0), currencyOf(detailCommission))}
+                  </p>
                 </div>
                 <div>
                   <p className="text-muted-foreground">Porcentaje</p>
@@ -827,7 +837,7 @@ export default function CommissionsPage() {
                 <div>
                   <p className="text-muted-foreground">Comisión</p>
                   <p className="font-semibold text-blue-600">
-                    {formatCurrency(Number(detailCommission.commission_amount || 0))}
+                    {formatCurrency(Number(detailCommission.commission_amount || 0), currencyOf(detailCommission))}
                   </p>
                 </div>
                 <div>
