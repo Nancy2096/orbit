@@ -419,6 +419,29 @@ end $function$;
 revoke all on function public.payroll_correct_payment_date(uuid, date, text, uuid) from public, anon, authenticated;
 grant execute on function public.payroll_correct_payment_date(uuid, date, text, uuid) to service_role;
 
+-- Verificación dentro de la transacción: si algún rol con sesión o anónimo conserva acceso, se aborta todo.
+do $verify$
+declare
+  v_fn regprocedure;
+  v_role text;
+begin
+  foreach v_fn in array array[
+    'public.payroll_check_date_correction(uuid, date, text, text, boolean)'::regprocedure,
+    'public.payroll_correct_staff_date(uuid, uuid, date, text, text, uuid)'::regprocedure,
+    'public.payroll_revert_staff_date(uuid, uuid, text, text, uuid)'::regprocedure,
+    'public.payroll_correct_payment_date(uuid, date, text, uuid)'::regprocedure
+  ] loop
+    foreach v_role in array array['authenticated', 'anon'] loop
+      if has_function_privilege(v_role, v_fn, 'EXECUTE') then
+        raise exception '% todavía puede ejecutar %', v_role, v_fn;
+      end if;
+    end loop;
+    if not has_function_privilege('service_role', v_fn, 'EXECUTE') then
+      raise exception 'service_role no puede ejecutar %', v_fn;
+    end if;
+  end loop;
+end $verify$;
+
 commit;
 
 -- Reversión de la migración (no se ejecuta). Antes, revertir con payroll_revert_staff_date
