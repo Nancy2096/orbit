@@ -20,6 +20,7 @@ import {
   todayInMexico,
 } from "@/components/hr/payroll-reconciliation"
 import { TerminationAlert } from "@/components/hr/payroll-terminations"
+import { StaffDateCorrections } from "@/components/hr/payroll-staff-date-corrections"
 import { formatDay, terminationTiming, type TerminationStaffLike } from "@/lib/payroll-terminations"
 import { Textarea } from "@/components/ui/textarea"
 import { logPayrollHistory } from "@/lib/payroll-history"
@@ -362,7 +363,6 @@ export default function PayrollDetailPage({
   const markingPaidRef = useRef(false)
   const [editReason, setEditReason] = useState("")
   const [savingEntry, setSavingEntry] = useState(false)
-  const [pendingDate, setPendingDate] = useState<{ staffId: string; date: string } | null>(null)
   const [cancelStaffId, setCancelStaffId] = useState<string | null>(null)
   const [savingDateStaffId, setSavingDateStaffId] = useState<string | null>(null)
   const [staffStatusById, setStaffStatusById] = useState<Record<string, TerminationStaffLike>>({})
@@ -391,12 +391,12 @@ export default function PayrollDetailPage({
     await recon.mutate()
   }
 
-  const handleRowDate = async (staffId: string, date: string, reason?: string) => {
+  const handleRowDate = async (staffId: string, date: string) => {
     if (!date) return
     const current = paymentByStaff.get(staffId)?.actual_payment_date
     if (current === date) return
-    if (current && !reason) {
-      setPendingDate({ staffId, date })
+    if (current) {
+      toast.info('Para cambiar una fecha ya capturada usa "Corregir fecha" en Fechas de pago por colaborador.')
       return
     }
     setSavingDateStaffId(staffId)
@@ -405,7 +405,6 @@ export default function PayrollDetailPage({
         action: "set_date",
         date,
         staffIds: [staffId],
-        reason,
       })
       const r = results?.[0]
       if (r?.error) throw new Error(r.error)
@@ -416,7 +415,6 @@ export default function PayrollDetailPage({
         )
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo guardar la fecha")
-      if (reason) throw error
     } finally {
       setSavingDateStaffId(null)
       await recon.mutate()
@@ -3223,20 +3221,20 @@ export default function PayrollDetailPage({
         </div>
       )}
 
+      {isPaid && reconData && (reconData.permissions.editPaymentDate || reconData.permissions.editPaid) && (
+        <StaffDateCorrections
+          periodId={period.id}
+          legacy={reconData.legacy}
+          rows={reconData.staffDates ?? []}
+          missingLineBanks={reconData.missingLineBanks ?? []}
+          onChanged={refreshAfterReconChange}
+        />
+      )}
+
       {reconData && reconData.audit.length > 0 && (
         <PayrollAuditLog audit={reconData.audit} staffName={staffNameForAudit} />
       )}
 
-      <ReasonDialog
-        open={!!pendingDate}
-        onOpenChange={(open) => !open && setPendingDate(null)}
-        title="Corregir fecha real de pago"
-        description={`Cambiar la fecha de ${pendingDate ? staffNameForAudit(pendingDate.staffId) : ""} a ${pendingDate?.date ?? ""}. Requiere permiso de edición de nómina pagada.`}
-        confirmLabel="Corregir fecha"
-        onConfirm={async (reason) => {
-          if (pendingDate) await handleRowDate(pendingDate.staffId, pendingDate.date, reason)
-        }}
-      />
       <ReasonDialog
         open={!!cancelStaffId}
         onOpenChange={(open) => !open && setCancelStaffId(null)}
