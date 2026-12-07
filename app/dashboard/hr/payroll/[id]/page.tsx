@@ -74,6 +74,14 @@ import * as XLSX from "xlsx"
 import { snapToPayday } from "@/lib/loan-schedule"
 import { convertItemToMxn, loanDueInPeriod, loanStartedByPeriodEnd } from "@/lib/payroll-item-currency"
 import { PayrollPreviewDiff } from "@/components/hr/payroll-preview-diff"
+import { ExchangeRateImpact } from "@/components/hr/payroll-exchange-rate-impact"
+import {
+  fetchPreviousExchangeRate,
+  formatRate,
+  parseExchangeRate,
+  saveExchangeRate,
+  type PreviousExchangeRate,
+} from "@/lib/payroll-exchange-rate"
 
 interface PayrollPeriod {
   id: string
@@ -111,6 +119,14 @@ interface PayrollPeriod {
   } | null
   // Corrección única de pagos en dólares ya realizados (una sola vez por periodo).
   usd_correction_at?: string | null
+  // Tipo de cambio único de la nómina (MXN por USD) para todos los pagos en dólares.
+  exchange_rate?: number | null
+}
+
+interface RateChange {
+  from: number | null
+  to: number
+  reason: string
 }
 
 interface UsdPayrollMovement {
@@ -321,6 +337,13 @@ export default function PayrollDetailPage({
     fresh: PayrollEntry[]
     saved: PayrollEntry[]
     manualEdits: ManualEdit[]
+    rate: RateChange
+  } | null>(null)
+  // Paso previo a calcular/recalcular: confirmar el tipo de cambio del día.
+  const [rateDialog, setRateDialog] = useState<{
+    value: string
+    reason: string
+    previous: PreviousExchangeRate | null
   } | null>(null)
   const [acceptManualLoss, setAcceptManualLoss] = useState(false)
   // Una nómina "Calculada" queda bloqueada; solo se puede editar si el usuario
@@ -681,7 +704,11 @@ export default function PayrollDetailPage({
   const computeLiveEntries = async (
     periodData: PayrollPeriod,
     config: typeof payrollConfig,
+    rateOverride?: number,
   ): Promise<PayrollEntry[]> => {
+      // Tipo de cambio de la nómina para todos los pagos en dólares. Sin él (aún no
+      // capturado) se muestra con el de cada colaborador, pero no se deja calcular.
+      const periodRate = rateOverride ?? (periodData.exchange_rate != null ? Number(periodData.exchange_rate) : null)
       // Un periodo GLOBAL no tiene agencia (agency_id null) => incluye a todo el personal
       const isGlobalPeriod = !periodData.agency_id
 
@@ -710,9 +737,9 @@ export default function PayrollDetailPage({
       // Solo personal activo durante el periodo: activos, o bajas ocurridas
       // dentro/después del periodo (se les paga lo proporcional). Las bajas
       // anteriores al periodo y los ingresos posteriores al cierre se omiten.
-      const staffData = (staffRaw || []).filter((s) =>
-        isActiveDuringPeriod(s, periodData.start_date, periodData.end_date),
-      )
+      const staffData = (staffRaw || [])
+        .filter((s) => isActiveDuringPeriod(s, periodData.start_date, periodData.end_date))
+        .map((s) => (periodRate != null ? { ...s, payroll_exchange_rate: periodRate } : s))
 
       // Obtener bonos y comisiones (del apartado Comercial) aplicables al periodo.
       // Se consideran solo los aprobados o pagados cuya fecha cae dentro del periodo.
@@ -1144,25 +1171,63 @@ export default function PayrollDetailPage({
       setShowConfigDialog(true)
       return
     }
-    
+    let previous: PreviousExchangeRate | null = null
+    try {
+      previous = await fetchPreviousExchangeRate(supabase, { excludeId: period.id, beforeDate: period.end_date })
+    } catch (error) {
+      console.error("Error loading previous exchange rate:", error)
+    }
+    const proposed = period.exchange_rate ?? previous?.rate ?? null
+    setRateDialog({ value: proposed != null ? String(Number(proposed)) : "", reason: "", previous })
+  }
+
+  const currentRate = period?.exchange_rate != null ? Number(period.exchange_rate) : null
+  const dialogRate = rateDialog ? parseExchangeRate(rateDialog.value) : null
+  const dialogRateChanged = currentRate != null && dialogRate != null && dialogRate !== currentRate
+
+  const confirmRateAndCalculate = () => {
+    if (!rateDialog) return
+    if (dialogRate == null) {
+      toast.error("Captura un tipo de cambio válido (MXN por USD)")
+      return
+    }
+    const reason = rateDialog.reason.trim()
+    if (dialogRateChanged && reason.length < 5) {
+      toast.error("Escribe el motivo del cambio de tipo de cambio (mínimo 5 caracteres)")
+      return
+    }
+    setRateDialog(null)
+    runCalculation({ from: currentRate, to: dialogRate, reason })
+  }
+
+  // Guarda el tipo de cambio solo si cambió (la ruta lo registra en la bitácora).
+  const persistRate = async (rate: RateChange) => {
+    if (!period || rate.from === rate.to) return
+    await saveExchangeRate(period.id, rate.to, rate.reason)
+  }
+
+  const runCalculation = async (rate: RateChange) => {
+    if (!period) return
     setCalculating(true)
     try {
       // Se rearman los renglones desde cero (misma lógica que la vista previa):
       // bonos, incentivos, comisiones, préstamos y bajas vigentes. Las comisiones
       // pagadas fuera de nómina y los préstamos entregados en otra nómina quedan
       // fuera por las mismas reglas de computeLiveEntries.
-      const fresh = await computeLiveEntries(period, payrollConfig)
+      const fresh = await computeLiveEntries(period, payrollConfig, rate.to)
       const saved = Array.isArray(period.entries_snapshot) ? period.entries_snapshot : []
       if (period.status === "draft" || saved.length === 0) {
+        await persistRate(rate)
         await saveCalculatedEntries(fresh, saved, [])
+        setPeriod((p) => (p ? { ...p, exchange_rate: rate.to } : p))
         return
       }
       const manualEdits = await findManualEdits(period.id, saved)
       setAcceptManualLoss(false)
-      setRecalcReview({ fresh, saved, manualEdits })
+      setRecalcReview({ fresh, saved, manualEdits, rate })
     } catch (error) {
       console.error("Error calculating payroll:", error)
-      toast.error("Error al calcular la nómina")
+      toast.error(error instanceof Error ? error.message : "Error al calcular la nómina")
     } finally {
       setCalculating(false)
     }
@@ -1209,15 +1274,18 @@ export default function PayrollDetailPage({
     if (!recalcReview) return
     setCalculating(true)
     try {
+      await persistRate(recalcReview.rate)
       await saveCalculatedEntries(
         recalcReview.fresh,
         recalcReview.saved,
         recalcReview.manualEdits.map((m) => `${m.who}: ${m.detail}`),
       )
+      const savedRate = recalcReview.rate.to
+      setPeriod((p) => (p ? { ...p, exchange_rate: savedRate } : p))
       setRecalcReview(null)
     } catch (error) {
       console.error("Error saving recalculation:", error)
-      toast.error("Error al guardar el recálculo")
+      toast.error(error instanceof Error ? error.message : "Error al guardar el recálculo")
     } finally {
       setCalculating(false)
     }
@@ -2139,6 +2207,7 @@ export default function PayrollDetailPage({
         { Campo: "Periodo", Valor: period.period_name || "" },
         { Campo: "Agencia", Valor: period.agency?.name || "Global" },
         { Campo: "Tipo de periodo", Valor: period.period_type || "" },
+        { Campo: "Tipo de cambio (MXN por USD)", Valor: formatRate(period.exchange_rate) },
         { Campo: "Fecha inicio", Valor: fmtDay(period.start_date) },
         { Campo: "Fecha fin", Valor: fmtDay(period.end_date) },
         { Campo: "Fecha de pago", Valor: fmtDay(period.payment_date) },
@@ -2425,6 +2494,13 @@ export default function PayrollDetailPage({
             <p className="text-muted-foreground">
               {period.agency?.name || "Global (todas las agencias)"} • {formatDate(period.start_date)} - {formatDate(period.end_date)}
             </p>
+            <p className={`mt-1 text-sm ${currentRate == null ? "font-medium text-destructive" : "text-muted-foreground"}`}>
+              {currentRate == null
+                ? isPaid
+                  ? "Tipo de cambio: sin dato (nómina anterior al cambio)"
+                  : "Sin tipo de cambio: se pedirá al calcular"
+                : `Tipo de cambio: ${formatRate(currentRate)} MXN por USD`}
+            </p>
             {(period.calculated_at || period.approved_at) && (
               <p className="mt-1 text-xs text-muted-foreground">
                 {period.calculated_at && (
@@ -2636,6 +2712,12 @@ export default function PayrollDetailPage({
                   </div>
                 </div>
               )}
+              <ExchangeRateImpact
+                rate={recalcReview.rate}
+                saved={recalcReview.saved}
+                fresh={recalcReview.fresh}
+                paymentOf={getPaymentInfo}
+              />
               <PayrollPreviewDiff saved={recalcReview.saved} preview={recalcReview.fresh} />
             </div>
           )}
@@ -2649,6 +2731,69 @@ export default function PayrollDetailPage({
             >
               {calculating && <Spinner className="mr-2 h-4 w-4" />}
               Guardar recálculo
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!rateDialog}
+        onOpenChange={(open) => {
+          if (!open) setRateDialog(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Tipo de cambio del día</DialogTitle>
+            <DialogDescription>
+              Se aplica a todos los colaboradores que cobran en dólares y a bonos, incentivos y comisiones en USD. No se
+              guarda nada hasta que confirmes el cálculo.
+            </DialogDescription>
+          </DialogHeader>
+          {rateDialog && (
+            <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="payroll-exchange-rate">MXN por 1 USD</Label>
+                <Input
+                  id="payroll-exchange-rate"
+                  inputMode="decimal"
+                  autoFocus
+                  value={rateDialog.value}
+                  onChange={(e) =>
+                    setRateDialog({ ...rateDialog, value: e.target.value.replace(/[^0-9.,]/g, "") })
+                  }
+                  aria-invalid={rateDialog.value !== "" && dialogRate == null}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {currentRate != null ? `Guardado en esta nómina: ${formatRate(currentRate)}` : "Esta nómina aún no tiene tipo de cambio."}
+                  {rateDialog.previous
+                    ? ` · Nómina anterior (${rateDialog.previous.periodName}): ${formatRate(rateDialog.previous.rate)}`
+                    : ""}
+                </p>
+              </div>
+              {dialogRateChanged && (
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="payroll-exchange-rate-reason">Motivo del cambio</Label>
+                  <Textarea
+                    id="payroll-exchange-rate-reason"
+                    value={rateDialog.reason}
+                    onChange={(e) => setRateDialog({ ...rateDialog, reason: e.target.value })}
+                    placeholder="Ej: tipo de cambio del banco del día de pago"
+                    rows={2}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {`Cambia de ${formatRate(currentRate)} a ${formatRate(dialogRate)}. Queda en la bitácora al guardar.`}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRateDialog(null)}>
+              Cancelar
+            </Button>
+            <Button onClick={confirmRateAndCalculate} disabled={dialogRate == null}>
+              Continuar
             </Button>
           </DialogFooter>
         </DialogContent>
