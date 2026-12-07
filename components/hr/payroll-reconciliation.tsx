@@ -20,6 +20,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 
+import type { StaffDateRow } from "@/components/hr/payroll-staff-date-corrections"
+
 export interface StaffPayment {
   staff_id: string
   actual_payment_date: string | null
@@ -45,6 +47,8 @@ export interface ReconciliationData {
   payments: StaffPayment[]
   audit: AuditRow[]
   permissions: { editPaid: boolean; editPaymentDate: boolean; cancel: boolean }
+  staffDates: StaffDateRow[]
+  missingLineBanks: string[]
 }
 
 const fetcher = async (url: string) => {
@@ -162,21 +166,17 @@ export function ReconciliationToolbar({
 }) {
   const [date, setDate] = useState("")
   const [applying, setApplying] = useState(false)
-  const [reasonOpen, setReasonOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
 
   const byStaff = new Map(data.payments.map((p) => [p.staff_id, p]))
   const targets = activeStaffIds.filter((id) => byStaff.get(id)?.status !== "cancelled")
   const reconciled = targets.filter((id) => byStaff.get(id)?.status === "reconciled").length
-  const needsReason = targets.some((id) => {
-    const current = byStaff.get(id)?.actual_payment_date
-    return current && current !== date
-  })
+  const withoutDate = targets.filter((id) => !byStaff.get(id)?.actual_payment_date)
 
-  const apply = async (reason?: string) => {
+  const apply = async () => {
     setApplying(true)
     try {
-      const { results } = await postReconciliation(periodId, { action: "set_date", date, staffIds: targets, reason })
+      const { results } = await postReconciliation(periodId, { action: "set_date", date, staffIds: withoutDate })
       const failed = (results as { error?: string }[]).filter((r) => r.error)
       const warnings = (results as { warning?: string | null }[]).filter((r) => r.warning)
       if (failed.length > 0) toast.error(`${failed.length} colaborador(es) no se actualizaron: ${failed[0].error}`)
@@ -220,11 +220,11 @@ export function ReconciliationToolbar({
             </div>
             <Button
               variant="outline"
-              disabled={!date || applying || targets.length === 0}
-              onClick={() => (needsReason ? setReasonOpen(true) : apply().catch(() => {}))}
+              disabled={!date || applying || withoutDate.length === 0}
+              onClick={() => apply().catch(() => {})}
             >
               {applying && <Spinner className="mr-2 h-4 w-4" />}
-              Aplicar a todos
+              Aplicar a los que no tienen fecha ({withoutDate.length})
             </Button>
           </>
         )}
@@ -236,14 +236,6 @@ export function ReconciliationToolbar({
         )}
       </CardContent>
 
-      <ReasonDialog
-        open={reasonOpen}
-        onOpenChange={setReasonOpen}
-        title="Corregir fecha real de pago"
-        description="Algunos colaboradores ya tienen otra fecha capturada. Corregirla requiere permiso y un motivo."
-        confirmLabel="Aplicar"
-        onConfirm={(reason) => apply(reason)}
-      />
       <ReasonDialog
         open={cancelOpen}
         onOpenChange={setCancelOpen}
@@ -276,11 +268,34 @@ const ACTION_LABELS: Record<string, string> = {
   period_payment_cancelled: "Pago de nómina cancelado",
   period_payment_date_corrected: "Fecha de pago de la nómina corregida",
   duplicate_movements_removed: "Movimientos duplicados eliminados",
+  staff_payment_date_split: "Fecha de colaborador corregida",
+  staff_payment_date_unsplit: "Corrección de fecha revertida",
+  payment_date_reverted: "Corrección de fecha revertida",
+  breakdown_lines_rebuilt: "Desglose por colaborador reconstruido",
+  breakdown_lines_rebuild_reverted: "Reconstrucción de desglose revertida",
 }
+
+type MovementNote = { amount?: number; movement_date?: string; grouped_amount?: number }
 
 const summarize = (row: AuditRow) => {
   const b = row.before || {}
   const a = row.after || {}
+  const by = typeof a.actor_name === "string" && a.actor_name ? ` · por ${a.actor_name}` : ""
+  if (row.action === "staff_payment_date_split") {
+    const movs = (a.movements as MovementNote[] | undefined) ?? []
+    const total = movs.reduce((s, m) => s + (Number(m.amount) || 0), 0)
+    return a.created_split
+      ? `Separado del movimiento agrupado (${total.toFixed(2)}) con fecha ${a.movement_date ?? ""}${by}`
+      : `Fecha del movimiento separado → ${a.movement_date ?? ""}${by}`
+  }
+  if (row.action === "staff_payment_date_unsplit") {
+    const movs = (b.movements as MovementNote[] | undefined) ?? []
+    const total = movs.reduce((s, m) => s + (Number(m.amount) || 0), 0)
+    return `Se juntó de nuevo al movimiento agrupado (${total.toFixed(2)})${by}`
+  }
+  if (row.action === "payment_date_reverted") return `${b.actual_payment_date ?? ""} → ${a.actual_payment_date ?? ""}${by}`
+  if (row.action === "payment_date_corrected" && by)
+    return `${b.actual_payment_date ?? ""} → ${a.actual_payment_date ?? ""}${by}`
   if (row.action === "payment_date_set") return `Fecha: ${a.actual_payment_date ?? ""}`
   if (row.action === "payment_date_corrected") return `${b.actual_payment_date ?? ""} → ${a.actual_payment_date ?? ""}`
   if (row.action === "reconciled") return `Monto ${a.amount ?? ""} · ${a.movement_date ?? ""}`
