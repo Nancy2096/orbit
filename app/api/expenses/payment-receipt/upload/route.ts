@@ -1,6 +1,6 @@
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client"
 import { type NextRequest, NextResponse } from "next/server"
-import { createClient } from "@/lib/supabase/server"
+import { requireExpenseReceiptAccess } from "@/lib/expense-receipt-access"
 import {
   PAYMENT_RECEIPT_CONTENT_TYPES,
   PAYMENT_RECEIPT_FOLDER,
@@ -17,18 +17,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       body,
       request,
       onBeforeGenerateToken: async (pathname) => {
-        const supabase = await createClient()
-        const {
-          data: { user },
-        } = await supabase.auth.getUser()
-        if (!user) throw new Error("No autorizado")
-
         const match = PATHNAME_PATTERN.exec(pathname)
         if (!match) throw new Error("Ruta de archivo no válida")
 
-        // RLS: el usuario solo obtiene el gasto si tiene acceso a él.
-        const { data: expense } = await supabase.from("expenses").select("id").eq("id", match[1]).maybeSingle()
-        if (!expense) throw new Error("Gasto no encontrado")
+        const access = await requireExpenseReceiptAccess(match[1])
+        if (access instanceof NextResponse) throw new Error("No autorizado")
 
         return {
           access: "private",

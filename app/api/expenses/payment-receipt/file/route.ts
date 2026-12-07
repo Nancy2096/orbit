@@ -1,27 +1,19 @@
 import { get } from "@vercel/blob"
 import { type NextRequest, NextResponse } from "next/server"
-import { createClient } from "@/lib/supabase/server"
+import { requireExpenseReceiptAccess } from "@/lib/expense-receipt-access"
 import { PAYMENT_RECEIPT_FOLDER } from "@/lib/expense-payment-receipt"
 
 // Sirve el comprobante de pago de un gasto. La ruta del archivo se lee del gasto
-// (no del navegador) y el gasto se consulta con la sesión del usuario (RLS).
+// (no del navegador) y se valida el acceso al módulo y a la agencia del gasto.
 export async function GET(request: NextRequest) {
   const expenseId = request.nextUrl.searchParams.get("expenseId")
   const forceDownload = request.nextUrl.searchParams.get("download") === "1"
   if (!expenseId) return NextResponse.json({ error: "Falta el gasto" }, { status: 400 })
 
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: "No autorizado" }, { status: 401 })
-
-  const { data: expense } = await supabase
-    .from("expenses")
-    .select("id, expense_number, payment_receipt_url")
-    .eq("id", expenseId)
-    .maybeSingle()
-  const stored = expense?.payment_receipt_url
+  const access = await requireExpenseReceiptAccess(expenseId)
+  if (access instanceof NextResponse) return access
+  const { expense } = access
+  const stored = expense.payment_receipt_url
   if (!stored) return new NextResponse("No encontrado", { status: 404 })
 
   // Comprobantes anteriores: se guardaron como URL pública de Blob.

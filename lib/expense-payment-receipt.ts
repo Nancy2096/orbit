@@ -6,6 +6,20 @@
 export const PAYMENT_RECEIPT_REQUIRED = false
 
 export const PAYMENT_RECEIPT_FOLDER = "expense-payment-receipts"
+
+// Roles que pueden quitar un comprobante ya subido. El servidor vuelve a validarlo.
+export const PAYMENT_RECEIPT_REMOVER_ROLES = ["superadmin", "finanzas"]
+
+export async function removeExpensePaymentReceipt(expenseId: string): Promise<{ blobDeleted: boolean }> {
+  const res = await fetch("/api/expenses/payment-receipt/remove", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expenseId }),
+  })
+  const data = (await res.json().catch(() => ({}))) as { error?: string; blobDeleted?: boolean }
+  if (!res.ok) throw new Error(data.error || "No se pudo quitar el comprobante")
+  return { blobDeleted: data.blobDeleted === true }
+}
 export const PAYMENT_RECEIPT_MAX_BYTES = 10 * 1024 * 1024
 export const PAYMENT_RECEIPT_CONTENT_TYPES = [
   "application/pdf",

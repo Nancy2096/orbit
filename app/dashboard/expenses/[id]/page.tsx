@@ -21,10 +21,22 @@ import {
 } from "@/components/ui/dialog"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import {
   PAYMENT_RECEIPT_ACCEPT,
+  PAYMENT_RECEIPT_REMOVER_ROLES,
   isMissingPaymentReceipt,
   paymentReceiptFileName,
   paymentReceiptHref,
+  removeExpensePaymentReceipt,
   uploadExpensePaymentReceipt,
   validatePaymentReceiptFile,
 } from "@/lib/expense-payment-receipt"
@@ -38,6 +50,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import {
   ArrowLeft,
+  Trash2,
   Clock,
   CheckCircle,
   XCircle,
@@ -192,6 +205,9 @@ export default function ExpenseDetailPage() {
   // Comprobante de pago (visible cuando el gasto está pagado).
   const [uploadingReceipt, setUploadingReceipt] = useState(false)
   const receiptInputRef = useRef<HTMLInputElement>(null)
+  const [canRemoveReceipt, setCanRemoveReceipt] = useState(false)
+  const [removeReceiptOpen, setRemoveReceiptOpen] = useState(false)
+  const [removingReceipt, setRemovingReceipt] = useState(false)
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false)
   const [invoiceDraft, setInvoiceDraft] = useState("")
   const [savingInvoice, setSavingInvoice] = useState(false)
@@ -244,6 +260,12 @@ export default function ExpenseDetailPage() {
           .eq("is_active", true)
           .maybeSingle()
         setCurrentStaffId(staffData?.id ?? null)
+
+        // Solo para mostrar el botón; el servidor vuelve a validar el rol.
+        const { data: userRow } = await supabase.from("users").select("role:roles(name)").eq("id", user.id).maybeSingle()
+        const role = userRow ? (Array.isArray(userRow.role) ? userRow.role[0] : userRow.role) : null
+        const roleName = (role as { name?: string } | null)?.name ?? ""
+        setCanRemoveReceipt(PAYMENT_RECEIPT_REMOVER_ROLES.includes(roleName))
       }
       await loadExpense()
       setLoading(false)
@@ -453,6 +475,26 @@ export default function ExpenseDetailPage() {
     }
   }
 
+  // Quita el comprobante y borra el archivo de Blob. El cambio queda en finance_history.
+  const handleRemoveReceipt = async () => {
+    if (!expense) return
+    setRemovingReceipt(true)
+    try {
+      const { blobDeleted } = await removeExpensePaymentReceipt(expense.id)
+      setRemoveReceiptOpen(false)
+      await loadExpense()
+      if (blobDeleted) {
+        toast.success("Comprobante quitado")
+      } else {
+        toast.warning("Comprobante quitado del gasto, pero el archivo no se pudo borrar de Blob")
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudo quitar el comprobante")
+    } finally {
+      setRemovingReceipt(false)
+    }
+  }
+
   // Sube el comprobante de pago y registra la fecha/hora de subida.
   const handleUploadReceipt = async (file: File) => {
     if (!expense) return
@@ -467,24 +509,11 @@ export default function ExpenseDetailPage() {
       const pathname = await uploadExpensePaymentReceipt(expense.id, file)
 
       const uploadedAt = new Date().toISOString()
-      const previousName = paymentReceiptFileName(expense.payment_receipt_url)
-      const wasReplaced = Boolean(expense.payment_receipt_url)
       const { error } = await supabase
         .from("expenses")
         .update({ payment_receipt_url: pathname, payment_receipt_uploaded_at: uploadedAt, updated_at: uploadedAt })
         .eq("id", expense.id)
       if (error) throw error
-
-      if (currentStaffId) {
-        await supabase.from("expense_approval_history").insert({
-          expense_id: expense.id,
-          action: wasReplaced ? "receipt_replaced" : "receipt_uploaded",
-          performed_by_id: currentStaffId,
-          comments: wasReplaced
-            ? `Comprobante de pago reemplazado: ${previousName} → ${paymentReceiptFileName(pathname)}.`
-            : `Comprobante de pago subido: ${paymentReceiptFileName(pathname)}.`,
-        })
-      }
 
       setExpense((prev) =>
         prev ? { ...prev, payment_receipt_url: pathname, payment_receipt_uploaded_at: uploadedAt } : prev,
@@ -515,15 +544,6 @@ export default function ExpenseDetailPage() {
         .update({ invoice_number: next, updated_at: new Date().toISOString() })
         .eq("id", expense.id)
       if (error) throw error
-
-      if (currentStaffId) {
-        await supabase.from("expense_approval_history").insert({
-          expense_id: expense.id,
-          action: "invoice_number_changed",
-          performed_by_id: currentStaffId,
-          comments: `N° de factura: ${previous || "sin número"} → ${next || "sin número"}.`,
-        })
-      }
 
       setInvoiceDialogOpen(false)
       await loadExpense()
@@ -850,8 +870,20 @@ export default function ExpenseDetailPage() {
                       </Button>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Subido el {formatDateTime(expense.payment_receipt_uploaded_at)}
+                      {paymentReceiptFileName(expense.payment_receipt_url)} · Subido el{" "}
+                      {formatDateTime(expense.payment_receipt_uploaded_at)}
                     </p>
+                    {canRemoveReceipt && (
+                      <Button
+                        variant="ghost"
+                        className="w-full text-destructive hover:text-destructive"
+                        disabled={removingReceipt || uploadingReceipt}
+                        onClick={() => setRemoveReceiptOpen(true)}
+                      >
+                        <Trash2 className="mr-2 h-4 w-4" />
+                        Quitar comprobante
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-700">
@@ -882,6 +914,33 @@ export default function ExpenseDetailPage() {
               </CardContent>
             </Card>
           )}
+
+          <AlertDialog open={removeReceiptOpen} onOpenChange={(open) => !removingReceipt && setRemoveReceiptOpen(open)}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>¿Quitar el comprobante de pago?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Se quitará {paymentReceiptFileName(expense.payment_receipt_url) ?? "el comprobante"} de este gasto y
+                  el archivo se borrará de forma permanente. El cambio queda en el historial con tu usuario y la
+                  fecha. El gasto seguirá pagado y aparecerá como &quot;Sin comprobante&quot;.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={removingReceipt}>Cancelar</AlertDialogCancel>
+                <AlertDialogAction
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  disabled={removingReceipt}
+                  onClick={(e) => {
+                    e.preventDefault()
+                    handleRemoveReceipt()
+                  }}
+                >
+                  {removingReceipt && <Spinner className="mr-2 h-4 w-4" />}
+                  Quitar comprobante
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
 
           <Dialog open={invoiceDialogOpen} onOpenChange={setInvoiceDialogOpen}>
             <DialogContent>
