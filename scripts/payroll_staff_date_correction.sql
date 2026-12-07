@@ -112,9 +112,13 @@ begin
        where source_type = 'payroll_period' and source_id = p_period and staff_id = p_staff;
       update bank_movements set movement_date = p_date
        where source_type = 'payroll_period' and source_id = p_period and staff_id = p_staff;
+      select jsonb_agg(jsonb_build_object('id', id, 'amount', amount, 'movement_date', movement_date))
+        into v_after
+        from bank_movements
+       where source_type = 'payroll_period' and source_id = p_period and staff_id = p_staff;
       v_result := jsonb_build_object('mode', 'date_only', 'movement_date', p_date);
       v_after := jsonb_build_object('movement_date', p_date, 'created_split', false, 'actor_name', v_name,
-                                    'movements', v_before);
+                                    'movements', v_after);
       v_before := jsonb_build_object('movements', v_before);
     else
       for v_g in
