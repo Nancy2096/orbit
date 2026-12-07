@@ -48,6 +48,13 @@ import { Spinner } from "@/components/ui/spinner"
 import * as XLSX from "xlsx"
 import { syncExpenseBankMovement, EXPENSE_MOVEMENT_SOURCE } from "@/lib/expense-bank-movement"
 import {
+  PAYMENT_RECEIPT_ACCEPT,
+  PAYMENT_RECEIPT_REQUIRED,
+  isMissingPaymentReceipt,
+  uploadExpensePaymentReceipt,
+  validatePaymentReceiptFile,
+} from "@/lib/expense-payment-receipt"
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -233,6 +240,9 @@ export default function ExpensesPage() {
   const [paymentBankAccounts, setPaymentBankAccounts] = useState<BankAccount[]>([])
   const [selectedPaymentBankId, setSelectedPaymentBankId] = useState<string>("")
   const [paymentDate, setPaymentDate] = useState<string>(() => todayInMexicoCity())
+  const [paymentInvoiceNumber, setPaymentInvoiceNumber] = useState("")
+  const [paymentReceiptFile, setPaymentReceiptFile] = useState<File | null>(null)
+  const [paymentError, setPaymentError] = useState<string | null>(null)
   const supabase = createClient()
 
   // Dialogs
@@ -1175,6 +1185,9 @@ const fetchApproversForStaff = async (staffId: string, _agencyId: string) => {
     // Preseleccionar el banco ya asignado en el detalle (si existe).
     setSelectedPaymentBankId(expense.bank_account_id || "")
     setPaymentDate(todayInMexicoCity())
+    setPaymentInvoiceNumber(expense.invoice_number || "")
+    setPaymentReceiptFile(null)
+    setPaymentError(null)
     setShowPaymentDialog(true)
 
     if (expense.agency?.id) {
@@ -1207,8 +1220,29 @@ const fetchApproversForStaff = async (staffId: string, _agencyId: string) => {
 
     const amount = Number(expense.total_amount || 0)
 
+    if (PAYMENT_RECEIPT_REQUIRED && !paymentReceiptFile) {
+      setPaymentError("Sube el comprobante de pago para continuar.")
+      setSaving(false)
+      return
+    }
+
     // Quién realiza la acción: el staff del usuario autenticado.
     const performedById = currentUserStaff?.id || expense.approved_by_id || null
+    const invoiceNumber = paymentInvoiceNumber.trim() || null
+
+    // 0) Subir el comprobante antes de cambiar el estado, para no dejar un pago a medias.
+    let receiptPathname: string | null = null
+    if (paymentReceiptFile) {
+      try {
+        receiptPathname = await uploadExpensePaymentReceipt(expense.id, paymentReceiptFile)
+      } catch (uploadError) {
+        console.error("Error subiendo el comprobante de pago:", uploadError)
+        setPaymentError("No se pudo subir el comprobante. Intenta de nuevo.")
+        setSaving(false)
+        return
+      }
+    }
+    const nowIso = new Date().toISOString()
 
     // 1) Marcar el gasto como pagado y guardar el banco de salida y la fecha.
     const { error } = await supabase
@@ -1220,12 +1254,15 @@ const fetchApproversForStaff = async (staffId: string, _agencyId: string) => {
         approval_status: "approved",
         bank_account_id: bank.id,
         payment_date: paymentDate,
-        updated_at: new Date().toISOString(),
+        invoice_number: invoiceNumber,
+        ...(receiptPathname ? { payment_receipt_url: receiptPathname, payment_receipt_uploaded_at: nowIso } : {}),
+        updated_at: nowIso,
       })
       .eq("id", expense.id)
 
     if (error) {
       console.error("Error marking expense as paid:", error)
+      setPaymentError("No se pudo marcar el gasto como pagado.")
       setSaving(false)
       return
     }
@@ -1237,14 +1274,25 @@ const fetchApproversForStaff = async (staffId: string, _agencyId: string) => {
       console.error("Error registrando la salida bancaria:", movementError)
       await supabase
         .from("expenses")
-        .update({ status: expense.status, payment_date: expense.payment_date ?? null })
+        .update({
+          status: expense.status,
+          payment_date: expense.payment_date ?? null,
+          invoice_number: expense.invoice_number ?? null,
+          payment_receipt_url: expense.payment_receipt_url ?? null,
+          payment_receipt_uploaded_at: expense.payment_receipt_uploaded_at ?? null,
+        })
         .eq("id", expense.id)
+      setPaymentError("No se pudo registrar la salida en el banco. El gasto no se marcó como pagado.")
       setSaving(false)
       return
     }
 
     // 3) Registrar el movimiento en el historial de aprobación.
     const currencySymbol = expense.currency?.symbol || "$"
+    const invoiceNote =
+      invoiceNumber !== (expense.invoice_number || null)
+        ? `N° de factura: ${expense.invoice_number || "sin número"} → ${invoiceNumber || "sin número"}. `
+        : ""
     await supabase.from("expense_approval_history").insert({
       expense_id: expense.id,
       action: "paid",
@@ -1253,7 +1301,9 @@ const fetchApproversForStaff = async (staffId: string, _agencyId: string) => {
         `Gasto marcado como pagado. Fecha de pago: ${formatDateOnly(paymentDate)}. ` +
         `Banco de salida: ${bank.bank_name} - ${bank.account_name}. ` +
         `Se registró una salida de ${currencySymbol}${amount.toLocaleString("es-MX", { minimumFractionDigits: 2 })} ` +
-        `en los movimientos del banco.`,
+        `en los movimientos del banco. ` +
+        invoiceNote +
+        (receiptPathname ? "Comprobante de pago adjunto." : "Sin comprobante de pago."),
     })
 
     // Notificar tras guardar con éxito.
@@ -1802,6 +1852,14 @@ const resetExpenseForm = () => {
                               <p className="mt-1 text-xs text-muted-foreground">
                                 {formatDateOnly(expense.payment_date)}
                               </p>
+                            )}
+                            {isMissingPaymentReceipt(expense) && (
+                              <Badge
+                                variant="outline"
+                                className="mt-1 border-amber-200 bg-amber-50 text-amber-700"
+                              >
+                                Sin comprobante
+                              </Badge>
                             )}
                           </TableCell>
                           <TableCell>
@@ -2653,6 +2711,47 @@ const resetExpenseForm = () => {
                   </div>
                 )
               })()}
+
+              <div className="space-y-2">
+                <Label htmlFor="payment-invoice-number">Número de factura</Label>
+                <Input
+                  id="payment-invoice-number"
+                  value={paymentInvoiceNumber}
+                  onChange={(e) => setPaymentInvoiceNumber(e.target.value)}
+                  placeholder="Ej. A-1234"
+                  maxLength={100}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="payment-receipt-file">
+                  Comprobante de pago {PAYMENT_RECEIPT_REQUIRED ? "" : "(opcional)"}
+                </Label>
+                <Input
+                  id="payment-receipt-file"
+                  type="file"
+                  accept={PAYMENT_RECEIPT_ACCEPT}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null
+                    const fileError = file ? validatePaymentReceiptFile(file) : null
+                    setPaymentError(fileError)
+                    setPaymentReceiptFile(fileError ? null : file)
+                    if (fileError) e.target.value = ""
+                  }}
+                />
+                <p className="text-xs text-muted-foreground">PDF o imagen, hasta 10 MB.</p>
+                {!paymentReceiptFile && !PAYMENT_RECEIPT_REQUIRED && (
+                  <p className="text-xs text-amber-600">
+                    Si no subes el comprobante, el gasto quedará marcado como &quot;Sin comprobante&quot;.
+                  </p>
+                )}
+              </div>
+
+              {paymentError && (
+                <p className="text-sm text-destructive" role="alert">
+                  {paymentError}
+                </p>
+              )}
             </div>
           )}
 
@@ -2662,7 +2761,12 @@ const resetExpenseForm = () => {
             </Button>
             <Button
               onClick={handleMarkAsPaid}
-              disabled={saving || !selectedPaymentBankId || !!getPaymentDateError(paymentDate)}
+              disabled={
+                saving ||
+                !selectedPaymentBankId ||
+                !!getPaymentDateError(paymentDate) ||
+                (PAYMENT_RECEIPT_REQUIRED && !paymentReceiptFile)
+              }
               className="bg-emerald-600 hover:bg-emerald-700"
             >
               {saving ? <Spinner className="mr-2 h-4 w-4" /> : <Wallet className="mr-2 h-4 w-4" />}

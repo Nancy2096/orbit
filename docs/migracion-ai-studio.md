@@ -411,6 +411,7 @@ Las 139 páginas de navegador leen y escriben directo en la base. Con Cloud SQL 
 | `system/` | 9 | 1.70 MB | Sin referencia directa en tablas (`company_settings.favicon_url` y `backup_history.file_url` están vacías) |
 | `logos/` | 4 | 0.08 MB | `agencies.logo_url` (2) y `company_settings.logo_url` (1), ruta `logos/...` |
 | `incentives/` | 0 | 0 | `incentives.receipt_url` y `receipt_pathname` (todavía no hay comprobantes) |
+| `expense-payment-receipts/` | 0 (nueva, 07/12/2026) | 0 | `expenses.payment_receipt_url` (ruta `expense-payment-receipts/<expense_id>/<archivo>`) y `payment_receipt_uploaded_at`. PDF o imagen, máx. 10 MB. Sube con `/api/expenses/payment-receipt/upload` y se sirve con `/api/expenses/payment-receipt/file?expenseId=...` (con sesión y RLS del gasto). No había comprobantes de pago anteriores: la columna estaba vacía en el inventario |
 
 - Hay **tres formatos** guardados: URL completa de Blob, `/api/file?pathname=...` y ruta sola (`carpeta/archivo`).
 - Varios archivos de Blob no tienen registro en ninguna tabla (708 archivos contra unos 660 registros con archivo). Pueden ser huérfanos de reemplazos o borrados.

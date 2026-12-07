@@ -10,7 +10,24 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Spinner } from "@/components/ui/spinner"
 import { Label } from "@/components/ui/label"
+import { Input } from "@/components/ui/input"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import {
+  PAYMENT_RECEIPT_ACCEPT,
+  isMissingPaymentReceipt,
+  paymentReceiptFileName,
+  paymentReceiptHref,
+  uploadExpensePaymentReceipt,
+  validatePaymentReceiptFile,
+} from "@/lib/expense-payment-receipt"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,6 +48,7 @@ import {
   Upload,
   ChevronDown,
   Pencil,
+  Download,
 } from "lucide-react"
 import { toast } from "sonner"
 import { syncExpenseBankMovement } from "@/lib/expense-bank-movement"
@@ -131,6 +149,7 @@ const actionLabels: Record<string, string> = {
   receipt_replaced: "Comprobante de pago reemplazado",
   bank_selected: "Banco de salida asignado",
   payment_date_changed: "Fecha de pago corregida",
+  invoice_number_changed: "Número de factura modificado",
 }
 
 // Estados del flujo de un gasto. El campo `status` es la fuente de verdad.
@@ -173,6 +192,9 @@ export default function ExpenseDetailPage() {
   // Comprobante de pago (visible cuando el gasto está pagado).
   const [uploadingReceipt, setUploadingReceipt] = useState(false)
   const receiptInputRef = useRef<HTMLInputElement>(null)
+  const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false)
+  const [invoiceDraft, setInvoiceDraft] = useState("")
+  const [savingInvoice, setSavingInvoice] = useState(false)
 
   const loadExpense = async () => {
     const { data } = await supabase
@@ -434,20 +456,22 @@ export default function ExpenseDetailPage() {
   // Sube el comprobante de pago y registra la fecha/hora de subida.
   const handleUploadReceipt = async (file: File) => {
     if (!expense) return
+    const fileError = validatePaymentReceiptFile(file)
+    if (fileError) {
+      toast.error(fileError)
+      if (receiptInputRef.current) receiptInputRef.current.value = ""
+      return
+    }
     setUploadingReceipt(true)
     try {
-      const formData = new FormData()
-      formData.append("file", file)
-      formData.append("invoiceId", expense.id)
-      const res = await fetch("/api/upload-payment-receipt", { method: "POST", body: formData })
-      if (!res.ok) throw new Error("upload failed")
-      const { url } = await res.json()
+      const pathname = await uploadExpensePaymentReceipt(expense.id, file)
 
       const uploadedAt = new Date().toISOString()
+      const previousName = paymentReceiptFileName(expense.payment_receipt_url)
       const wasReplaced = Boolean(expense.payment_receipt_url)
       const { error } = await supabase
         .from("expenses")
-        .update({ payment_receipt_url: url, payment_receipt_uploaded_at: uploadedAt, updated_at: uploadedAt })
+        .update({ payment_receipt_url: pathname, payment_receipt_uploaded_at: uploadedAt, updated_at: uploadedAt })
         .eq("id", expense.id)
       if (error) throw error
 
@@ -456,12 +480,14 @@ export default function ExpenseDetailPage() {
           expense_id: expense.id,
           action: wasReplaced ? "receipt_replaced" : "receipt_uploaded",
           performed_by_id: currentStaffId,
-          comments: `Comprobante de pago ${wasReplaced ? "reemplazado" : "subido"} el ${new Date().toLocaleString("es-MX")}.`,
+          comments: wasReplaced
+            ? `Comprobante de pago reemplazado: ${previousName} → ${paymentReceiptFileName(pathname)}.`
+            : `Comprobante de pago subido: ${paymentReceiptFileName(pathname)}.`,
         })
       }
 
       setExpense((prev) =>
-        prev ? { ...prev, payment_receipt_url: url, payment_receipt_uploaded_at: uploadedAt } : prev,
+        prev ? { ...prev, payment_receipt_url: pathname, payment_receipt_uploaded_at: uploadedAt } : prev,
       )
       await loadExpense()
       toast.success("Comprobante de pago cargado")
@@ -471,6 +497,42 @@ export default function ExpenseDetailPage() {
     } finally {
       setUploadingReceipt(false)
       if (receiptInputRef.current) receiptInputRef.current.value = ""
+    }
+  }
+
+  const handleSaveInvoiceNumber = async () => {
+    if (!expense) return
+    const next = invoiceDraft.trim() || null
+    const previous = expense.invoice_number || null
+    if (next === previous) {
+      setInvoiceDialogOpen(false)
+      return
+    }
+    setSavingInvoice(true)
+    try {
+      const { error } = await supabase
+        .from("expenses")
+        .update({ invoice_number: next, updated_at: new Date().toISOString() })
+        .eq("id", expense.id)
+      if (error) throw error
+
+      if (currentStaffId) {
+        await supabase.from("expense_approval_history").insert({
+          expense_id: expense.id,
+          action: "invoice_number_changed",
+          performed_by_id: currentStaffId,
+          comments: `N° de factura: ${previous || "sin número"} → ${next || "sin número"}.`,
+        })
+      }
+
+      setInvoiceDialogOpen(false)
+      await loadExpense()
+      toast.success("Número de factura actualizado")
+    } catch (err) {
+      console.error("Error updating invoice number:", err)
+      toast.error("No se pudo actualizar el número de factura")
+    } finally {
+      setSavingInvoice(false)
     }
   }
 
@@ -529,6 +591,11 @@ export default function ExpenseDetailPage() {
         <h1 className="text-2xl font-bold font-mono">{expense.expense_number}</h1>
         {getStatusBadge(expense.status || "draft")}
         {expense.is_operational && <Badge variant="secondary">Operativo</Badge>}
+        {isMissingPaymentReceipt(expense) && (
+          <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-700">
+            Sin comprobante
+          </Badge>
+        )}
 
         <div className="ml-auto">
           <DropdownMenu>
@@ -587,7 +654,26 @@ export default function ExpenseDetailPage() {
               {detailRow("Proyecto", expense.project?.name || "-")}
               {detailRow("Cuenta", expense.account?.account_name || "-")}
               {detailRow("Proveedor", expense.vendor?.name || expense.vendor_name || "-")}
-              {detailRow("N° Factura", expense.invoice_number || "-")}
+              {detailRow(
+                "N° Factura",
+                <span className="inline-flex items-center gap-2">
+                  {expense.invoice_number || "-"}
+                  {expense.status === "paid" && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2"
+                      onClick={() => {
+                        setInvoiceDraft(expense.invoice_number || "")
+                        setInvoiceDialogOpen(true)
+                      }}
+                    >
+                      <Pencil className="mr-1 h-3.5 w-3.5" />
+                      Editar
+                    </Button>
+                  )}
+                </span>,
+              )}
               {detailRow("Método de Pago", expense.payment_method ? paymentMethods[expense.payment_method] || expense.payment_method : "-")}
             </CardContent>
           </Card>
@@ -749,24 +835,34 @@ export default function ExpenseDetailPage() {
 
                 {expense.payment_receipt_url ? (
                   <div className="space-y-2">
-                    <Button variant="outline" asChild className="w-full">
-                      <a href={expense.payment_receipt_url} target="_blank" rel="noopener noreferrer">
-                        <FileText className="mr-2 h-4 w-4" />
-                        Ver comprobante
-                      </a>
-                    </Button>
+                    <div className="flex gap-2">
+                      <Button variant="outline" asChild className="flex-1">
+                        <a href={paymentReceiptHref(expense.id)} target="_blank" rel="noopener noreferrer">
+                          <FileText className="mr-2 h-4 w-4" />
+                          Ver
+                        </a>
+                      </Button>
+                      <Button variant="outline" asChild className="flex-1">
+                        <a href={paymentReceiptHref(expense.id, true)}>
+                          <Download className="mr-2 h-4 w-4" />
+                          Descargar
+                        </a>
+                      </Button>
+                    </div>
                     <p className="text-xs text-muted-foreground">
                       Subido el {formatDateTime(expense.payment_receipt_uploaded_at)}
                     </p>
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground">Aún no se ha subido un comprobante de pago.</p>
+                  <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-700">
+                    Sin comprobante
+                  </Badge>
                 )}
 
                 <input
                   ref={receiptInputRef}
                   type="file"
-                  accept="image/*,application/pdf"
+                  accept={PAYMENT_RECEIPT_ACCEPT}
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0]
@@ -782,9 +878,39 @@ export default function ExpenseDetailPage() {
                   {uploadingReceipt ? <Spinner className="mr-2 h-4 w-4" /> : <Upload className="mr-2 h-4 w-4" />}
                   {expense.payment_receipt_url ? "Reemplazar comprobante" : "Subir comprobante"}
                 </Button>
+                <p className="text-xs text-muted-foreground">PDF o imagen, hasta 10 MB.</p>
               </CardContent>
             </Card>
           )}
+
+          <Dialog open={invoiceDialogOpen} onOpenChange={setInvoiceDialogOpen}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Editar número de factura</DialogTitle>
+                <DialogDescription>
+                  El cambio queda en el historial con el valor anterior y el nuevo.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-2">
+                <Label htmlFor="invoice-number-edit">Número de factura</Label>
+                <Input
+                  id="invoice-number-edit"
+                  value={invoiceDraft}
+                  onChange={(e) => setInvoiceDraft(e.target.value)}
+                  maxLength={100}
+                />
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setInvoiceDialogOpen(false)}>
+                  Cancelar
+                </Button>
+                <Button onClick={handleSaveInvoiceNumber} disabled={savingInvoice}>
+                  {savingInvoice ? <Spinner className="mr-2 h-4 w-4" /> : null}
+                  Guardar
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
 
           <Card>
             <CardHeader>
