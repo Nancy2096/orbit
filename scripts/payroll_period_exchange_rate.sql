@@ -103,6 +103,7 @@ select p.id, p.period_name, p.status, p.exchange_rate, now() backed_up_at
 from public.payroll_periods p
 join tmp_period_rates t on t.period_id = p.id
 where t.distinct_rates = 1 and p.exchange_rate is null;
+revoke all on fix_backup.payroll_periods_exchange_rate_20261207 from anon, authenticated;
 
 -- Llenado: solo la columna nueva, solo si está vacía y hubo un tipo de cambio.
 with filled as (
