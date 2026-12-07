@@ -23,6 +23,7 @@ import { logPayrollHistory } from "@/lib/payroll-history"
 import useSWR from "swr"
 import { fetchInheritedTaxConfig, saveTaxConfig, totalTaxPercent } from "@/lib/payroll-tax-config"
 import { PayrollTaxRatesSummary } from "@/components/hr/payroll-tax-rates-summary"
+import { fetchPreviousExchangeRate, formatRate, parseExchangeRate, saveExchangeRate } from "@/lib/payroll-exchange-rate"
 
 interface Agency {
   id: string
@@ -58,6 +59,12 @@ export default function NewPayrollPeriodPage() {
     error: inheritedRatesError,
     isLoading: loadingRates,
   } = useSWR("payroll-inherited-tax", () => fetchInheritedTaxConfig(supabase))
+
+  const { data: previousRate, isLoading: loadingPreviousRate } = useSWR("payroll-previous-exchange-rate", () =>
+    fetchPreviousExchangeRate(supabase),
+  )
+  const [exchangeRate, setExchangeRate] = useState<string | null>(null)
+  const exchangeRateValue = exchangeRate ?? (previousRate ? String(previousRate.rate) : "")
 
   useEffect(() => {
     fetchAgencies()
@@ -184,6 +191,12 @@ export default function NewPayrollPeriodPage() {
       return
     }
 
+    const rate = parseExchangeRate(exchangeRateValue)
+    if (rate == null) {
+      toast.error("Captura el tipo de cambio del día (MXN por USD)")
+      return
+    }
+
     setSaving(true)
     try {
       const { data, error } = await supabase
@@ -246,6 +259,13 @@ export default function NewPayrollPeriodPage() {
       } catch (rateError) {
         console.error("Error saving inherited tax config:", rateError)
         toast.error("El periodo se creó, pero no se guardaron las tasas. Revísalas antes de calcular.")
+      }
+
+      try {
+        await saveExchangeRate(data.id, rate)
+      } catch (rateError) {
+        console.error("Error saving exchange rate:", rateError)
+        toast.error("El periodo se creó, pero no se guardó el tipo de cambio. Captúralo antes de calcular.")
       }
 
       toast.success("Periodo de nómina creado exitosamente")
@@ -388,6 +408,24 @@ export default function NewPayrollPeriodPage() {
                 </Field>
 
                 <Field>
+                  <FieldLabel htmlFor="exchange_rate">Tipo de cambio del día (MXN por USD) *</FieldLabel>
+                  <Input
+                    id="exchange_rate"
+                    inputMode="decimal"
+                    value={exchangeRateValue}
+                    onChange={(e) => setExchangeRate(e.target.value.replace(/[^0-9.,]/g, ""))}
+                    placeholder={loadingPreviousRate ? "Buscando el de la nómina anterior..." : "Ej: 19.10"}
+                    aria-describedby="exchange_rate_help"
+                    required
+                  />
+                  <p id="exchange_rate_help" className="text-xs text-muted-foreground mt-1">
+                    {previousRate
+                      ? `Propuesto de "${previousRate.periodName}" (${formatRate(previousRate.rate)}). Se usa para todos los colaboradores en dólares.`
+                      : "Se usa para todos los colaboradores que cobran en dólares."}
+                  </p>
+                </Field>
+
+                <Field>
                   <FieldLabel htmlFor="payment_concept">Concepto de Pago</FieldLabel>
                   <Input
                     id="payment_concept"
@@ -481,7 +519,7 @@ export default function NewPayrollPeriodPage() {
                   <Button
                     type="submit"
                     className="w-full"
-                    disabled={saving || (!!formData.agency_id && !inheritedRates)}
+                    disabled={saving || (!!formData.agency_id && !inheritedRates) || parseExchangeRate(exchangeRateValue) == null}
                   >
                     {saving ? (
                       <>
