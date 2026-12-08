@@ -94,7 +94,7 @@ select
   b.source_id,
   '254e5c60-88ad-4ba4-bb7a-7ee591339930',
   'bank_movement_account_corrected',
-  'Pago de Miguel Sisco registrado en PayPal; finanzas confirmó que salió de BANREGIO pesos.',
+  'Pago de Miguel Sisco registrado en PayPal; finanzas confirmó que salió de BANREGIO pesos de MOCSHARA S.A. de C.V. (***0044), cuenta compartida entre A4R y MKTnDigital.',
   jsonb_build_object('bank_movement_id', b.id, 'bank_account_id', b.bank_account_id, 'bank_name', fa.bank_name,
                      'agency', fag.name, 'amount', b.amount, 'staff_id', b.staff_id, 'description', b.description),
   jsonb_build_object('bank_movement_id', m.id, 'bank_account_id', m.bank_account_id, 'bank_name', ta.bank_name,
