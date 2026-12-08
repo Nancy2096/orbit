@@ -491,6 +491,23 @@ Todas las tablas de listados de Orbit usan (o van a usar) el mismo componente `D
 | Operaciones | Cuentas | `/dashboard/accounts` | #157 |
 | Comercial | Clientes | `/dashboard/clients` | #157 |
 
+## Anexo. Escritura financiera al servidor (requisito previo a la migración)
+
+Hoy `authenticated` puede escribir directo (desde el navegador) en casi todas las tablas financieras. Cloud SQL no tiene una API equivalente a `supabase-js`, así que estas escrituras **tienen que** pasar a rutas del servidor antes del cambio. Conviene hacerlo ahora, en Supabase, para probar cada etapa con datos reales y migrar después sin cambiar la lógica.
+
+**Regla para todas las rutas nuevas:** la identidad del usuario se obtiene solo con `getServerIdentity()` (`lib/server-identity.ts`). Los permisos se resuelven con `requireModuleAccess` (`lib/api-module-access.ts`) o `requireBankAccountAdmin` (`lib/bank-account-admin.ts`), que ya usan ese helper. Al migrar a Firebase Auth solo cambia `lib/server-identity.ts` (verificar la cookie de sesión con el Admin SDK y devolver el mismo `uid`).
+
+| Etapa | Alcance | Estado |
+| --- | --- | --- |
+| 0 | `bank_accounts`: crear, editar, desactivar y saldo inicial por el servidor, con historial. Se quitó `insert/update/delete` a `authenticated` | Hecho (PR #177) |
+| 1 | Importar/Exportar: importación desactivada para tablas financieras, de nómina y de personal (incluido "Actualizar y borrar anteriores"). Exportar sigue igual. Lista en `lib/import-export-policy.ts` | Hecho |
+| 2 | `bank_movements` y `payments`: alta, edición, conciliación y borrado por rutas del servidor; después revocar escritura a `authenticated` | Pendiente |
+| 3 | Nómina: `payroll_periods`, `payroll_entries`, `payroll_details`, `payroll_payment_receipts`, `payroll_staff_payments`, `payroll_notes`, `payroll_history` (calcular, aprobar, pagar, comprobantes) | Pendiente |
+| 4 | Préstamos, bonos y comisiones: `loans`, `loan_payments`, `bonuses`, `incentives`, `commissions` | Pendiente |
+| 5 | Resto: `expenses`, `third_party_payments`, `invoices`, `invoice_items`, `equity_transactions`, `vendors`, personal (`staff`, `salary_change_logs`, `leave_*`). Al terminar, rehabilitar la importación de esas tablas por una ruta del servidor con validación y registro | Pendiente |
+
+Orden obligatorio: 2 → 3 → 4 → 5. Cada etapa va en su propio PR: primero la ruta y la pantalla, se prueba en el preview y en producción, y al final un script SQL aparte (aprobado) que revoca la escritura a `authenticated` en esas tablas, con su script de reversión.
+
 ## Riesgos (de mayor a menor)
 
 1. **139 páginas de navegador consultan la base directamente con `supabase-js`.** Cloud SQL no tiene una API pública equivalente, así que cada lectura y escritura debe pasar a rutas del servidor. Es el trabajo más grande y donde es más fácil olvidar algo. Mitigación: migrar por módulos y usar una capa de datos común en el servidor.

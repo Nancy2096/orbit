@@ -39,6 +39,7 @@ import {
   Settings
 } from "lucide-react"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { IMPORT_BLOCKED_MESSAGE, isImportBlocked } from "@/lib/import-export-policy"
 
 interface Agency {
   id: string
@@ -804,7 +805,17 @@ export default function ImportExportPage() {
   const supabase = createClient()
 
   // Abre el diálogo para elegir el modo de importación antes de procesar
-  const requestImport = (importData: Record<string, unknown[]>) => {
+  const requestImport = (rawImportData: Record<string, unknown[]>) => {
+    const importData: Record<string, unknown[]> = {}
+    const blocked: string[] = []
+    for (const [sheet, rows] of Object.entries(rawImportData)) {
+      if (isImportBlocked(getActualTableName(sheet))) blocked.push(sheet)
+      else importData[sheet] = rows
+    }
+    if (blocked.length > 0) {
+      toast.error(`${IMPORT_BLOCKED_MESSAGE} Se omitieron: ${blocked.join(", ")}`)
+    }
+    if (Object.keys(importData).length === 0) return
     setPendingImport(importData)
     setImportMode("update")
     setShowImportModeDialog(true)
@@ -881,7 +892,7 @@ export default function ImportExportPage() {
 
     for (const table of exportTables) {
       const columns = templateColumns[table.id]
-      if (!columns) continue
+      if (!columns || isImportBlocked(table.name)) continue
 
       const headers = columns.map(col => col.field)
       const descriptions = columns.map(col => `${col.description}${col.required ? " *" : ""}`)
@@ -2338,6 +2349,11 @@ if (isTemplateFormat) {
       let errors = 0
       const errorMessages: string[] = []
 
+      if (isImportBlocked(tableName)) {
+        results.push({ table: tableName, success: 0, errors: 0, errorMessages: [IMPORT_BLOCKED_MESSAGE] })
+        continue
+      }
+
       if (!Array.isArray(rows) || rows.length === 0) {
         results.push({ table: tableName, success: 0, errors: 1, errorMessages: ["No hay datos para importar"] })
         continue
@@ -2755,6 +2771,11 @@ if (isTemplateFormat) {
                                     </p>
                                   </div>
                                 </div>
+                                {isImportBlocked(table.name) ? (
+                                  <Badge variant="outline" title={IMPORT_BLOCKED_MESSAGE}>
+                                    Solo exportar
+                                  </Badge>
+                                ) : (
                                 <div className="flex items-center gap-2">
                                   <Button
                                     variant="outline"
@@ -2779,6 +2800,7 @@ if (isTemplateFormat) {
                                     Importar
                                   </Button>
                                 </div>
+                                )}
                               </div>
                             )
                           })}

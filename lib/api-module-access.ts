@@ -2,7 +2,7 @@ import "server-only"
 
 import { NextResponse } from "next/server"
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { createClient } from "@/lib/supabase/server"
+import { getServerIdentity } from "@/lib/server-identity"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { getModulesForPath } from "@/lib/permission-access"
 
@@ -20,11 +20,9 @@ export async function requireModuleAccess(
   dashboardPath: string,
   forbiddenMessage: string,
 ): Promise<ModuleAccess | NextResponse> {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: "No autenticado" }, { status: 401 })
+  const identity = await getServerIdentity()
+  if (!identity) return NextResponse.json({ error: "No autenticado" }, { status: 401 })
+  const user = { id: identity.userId }
 
   const service = createAdminClient()
   const forbidden = NextResponse.json({ error: forbiddenMessage }, { status: 403 })
