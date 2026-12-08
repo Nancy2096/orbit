@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { createClient } from "@/lib/supabase/client"
+import { bankAccountApi } from "@/lib/bank-accounts-client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -214,12 +215,12 @@ export default function NewAgencyPage() {
         is_primary: account.is_primary,
       }))
 
-      const { error: bankError } = await supabase
-        .from("bank_accounts")
-        .insert(bankInserts)
-
-      if (bankError) {
-        setError(bankError.message)
+      try {
+        for (const bankInsert of bankInserts) {
+          await bankAccountApi("/api/bank-accounts", "POST", bankInsert)
+        }
+      } catch (bankError) {
+        setError((bankError as Error).message)
         setLoading(false)
         return
       }

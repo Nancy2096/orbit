@@ -3,6 +3,7 @@
 import { useState, useEffect, use } from "react"
 import { useRouter } from "next/navigation"
 import { createClient } from "@/lib/supabase/client"
+import { bankAccountApi } from "@/lib/bank-accounts-client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -1238,42 +1239,33 @@ const [positions, setPositions] = useState<Position[]>([])
           }))
       }
 
-      // Delete removed bank accounts
-      if (deletedBankAccounts.length > 0) {
-        await supabase
-          .from("bank_accounts")
-          .delete()
-          .in("id", deletedBankAccounts)
+      // Las cuentas bancarias se guardan por el servidor (solo superadmin y
+      // finanzas) y cada cambio queda en el historial de la cuenta.
+      for (const bankId of deletedBankAccounts) {
+        await bankAccountApi(`/api/bank-accounts/${bankId}`, "DELETE", {
+          reason: "Eliminada desde la edición de la agencia",
+        })
       }
 
-      // Upsert bank accounts
       for (const ba of bankAccounts) {
+        const fields = {
+          currency_id: ba.currency_id,
+          bank_name: ba.bank_name,
+          account_name: ba.account_name,
+          account_number: ba.account_number || null,
+          clabe: ba.clabe || null,
+          swift_code: ba.swift_code || null,
+          iban: ba.iban || null,
+          account_type: ba.account_type,
+          is_primary: ba.is_primary,
+        }
         if (ba.isNew) {
-          await supabase.from("bank_accounts").insert({
-            agency_id: id,
-            currency_id: ba.currency_id,
-            bank_name: ba.bank_name,
-            account_name: ba.account_name,
-            account_number: ba.account_number || null,
-            clabe: ba.clabe || null,
-            swift_code: ba.swift_code || null,
-            iban: ba.iban || null,
-            account_type: ba.account_type,
-            is_primary: ba.is_primary,
-          })
+          await bankAccountApi("/api/bank-accounts", "POST", { agency_id: id, ...fields })
         } else {
-          await supabase.from("bank_accounts").update({
-            currency_id: ba.currency_id,
-            bank_name: ba.bank_name,
-            account_name: ba.account_name,
-            account_number: ba.account_number || null,
-            clabe: ba.clabe || null,
-            swift_code: ba.swift_code || null,
-            iban: ba.iban || null,
-            account_type: ba.account_type,
-            is_primary: ba.is_primary,
-            updated_at: new Date().toISOString(),
-          }).eq("id", ba.id)
+          await bankAccountApi(`/api/bank-accounts/${ba.id}`, "PATCH", {
+            fields,
+            reason: "Editada desde la edición de la agencia",
+          })
         }
       }
 

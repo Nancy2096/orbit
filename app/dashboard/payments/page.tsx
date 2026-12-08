@@ -17,9 +17,14 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
-import { DollarSign, TrendingUp, Calendar, Building2, Landmark, ArrowUpRight, ArrowDownRight, Plus, PiggyBank, Pencil, ArrowLeftRight } from "lucide-react"
+import { DollarSign, TrendingUp, Calendar, Building2, Landmark, ArrowUpRight, ArrowDownRight, Plus, PiggyBank, Pencil, ArrowLeftRight, History } from "lucide-react"
 import { toast } from "sonner"
+import useSWR from "swr"
 import { Button } from "@/components/ui/button"
+import { BankAccountHistoryDialog } from "@/components/finance/bank-account-history-dialog"
+import { bankAccountApi, jsonFetcher } from "@/lib/bank-accounts-client"
+import { bankAccountGroupKey } from "@/lib/bank-account-identity"
+import { formatDateOnly, todayInMexicoCity } from "@/lib/date-mx"
 
 interface BankAccount {
   id: string
@@ -31,6 +36,7 @@ interface BankAccount {
   is_primary: boolean
   current_balance: number
   initial_balance: number
+  initial_balance_date: string | null
   invoices_total: number
   capital_total: number
   movements_total: number
@@ -42,8 +48,15 @@ interface BankAccount {
 // se consolida en una sola tarjeta, sumando sus saldos.
 interface DisplayAccount extends BankAccount {
   ids: string[]
+  visibleIds: string[]
   agencyNames: string[]
   isShared: boolean
+  // Saldo inicial de la cuenta completa (una sola vez aunque sea compartida).
+  accountInitialBalance: number
+  initialBalanceDate: string | null
+  // En la vista por agencia, el saldo inicial de una cuenta compartida no se
+  // suma: solo cuenta en la vista Global.
+  initialExcluded: boolean
 }
 
 interface PaidInvoice {
@@ -90,15 +103,19 @@ export default function IncomesPage() {
     account_number: "",
     clabe: "",
     account_type: "checking",
-    initial_balance: "",
     is_primary: false,
-    is_active: true,
   })
 
   // Editar saldo inicial de un banco existente
   const [editBalanceAccount, setEditBalanceAccount] = useState<DisplayAccount | null>(null)
   const [editInitialBalance, setEditInitialBalance] = useState("")
+  const [editBalanceDate, setEditBalanceDate] = useState("")
+  const [editBalanceReason, setEditBalanceReason] = useState("")
   const [savingBalance, setSavingBalance] = useState(false)
+  const [historyAccount, setHistoryAccount] = useState<DisplayAccount | null>(null)
+
+  const { data: access } = useSWR<{ canManage: boolean }>("/api/bank-accounts/access", jsonFetcher)
+  const canManage = access?.canManage === true
 
   // Ingreso de capital
   const [showCapitalDialog, setShowCapitalDialog] = useState(false)
@@ -143,31 +160,26 @@ export default function IncomesPage() {
       return
     }
 
-    const initialBalance = parseFloat(newAccount.initial_balance) || 0
-
     setSavingAccount(true)
-    const { error } = await supabase.from("bank_accounts").insert({
-      agency_id: newAccount.agency_id,
-      currency_id: newAccount.currency_id,
-      bank_name: newAccount.bank_name,
-      account_name: newAccount.account_name,
-      account_number: newAccount.account_number || null,
-      clabe: newAccount.clabe || null,
-      account_type: newAccount.account_type,
-      initial_balance: initialBalance,
-      current_balance: initialBalance,
-      is_primary: newAccount.is_primary,
-      is_active: newAccount.is_active,
-    })
-
-    setSavingAccount(false)
-
-    if (error) {
-      toast.error("Error al crear la cuenta: " + error.message)
+    try {
+      await bankAccountApi("/api/bank-accounts", "POST", {
+        agency_id: newAccount.agency_id,
+        currency_id: newAccount.currency_id,
+        bank_name: newAccount.bank_name,
+        account_name: newAccount.account_name,
+        account_number: newAccount.account_number || null,
+        clabe: newAccount.clabe || null,
+        account_type: newAccount.account_type,
+        is_primary: newAccount.is_primary,
+      })
+    } catch (err) {
+      toast.error("Error al crear la cuenta: " + (err as Error).message)
       return
+    } finally {
+      setSavingAccount(false)
     }
 
-    toast.success("Cuenta bancaria creada exitosamente")
+    toast.success("Cuenta bancaria creada. Captura su saldo inicial con el lápiz.")
     setShowAddAccountDialog(false)
     setNewAccount({
       agency_id: "",
@@ -177,40 +189,50 @@ export default function IncomesPage() {
       account_number: "",
       clabe: "",
       account_type: "checking",
-      initial_balance: "",
       is_primary: false,
-      is_active: true,
     })
     fetchBankAccounts()
   }
 
+  const closeEditBalance = () => {
+    setEditBalanceAccount(null)
+    setEditInitialBalance("")
+    setEditBalanceDate("")
+    setEditBalanceReason("")
+  }
+
   const handleSaveInitialBalance = async () => {
     if (!editBalanceAccount) return
-    const value = parseFloat(editInitialBalance) || 0
-    const ids = editBalanceAccount.ids
-
-    setSavingBalance(true)
-    // Si el banco es compartido por varias agencias, aplica el saldo al
-    // registro representante y deja los demás en 0 para no duplicar el total.
-    const results = await Promise.all(
-      ids.map((bid, idx) =>
-        supabase
-          .from("bank_accounts")
-          .update({ initial_balance: idx === 0 ? value : 0 })
-          .eq("id", bid),
-      ),
-    )
-    setSavingBalance(false)
-
-    const failed = results.find((r) => r.error)
-    if (failed?.error) {
-      toast.error("Error al actualizar el saldo inicial: " + failed.error.message)
+    const value = Number.parseFloat(editInitialBalance)
+    if (!Number.isFinite(value)) {
+      toast.error("Escribe un saldo válido")
+      return
+    }
+    if (!editBalanceDate) {
+      toast.error("Indica la fecha del saldo según el estado de cuenta")
+      return
+    }
+    if (editBalanceReason.trim().length < 5) {
+      toast.error("Escribe el motivo (mínimo 5 caracteres)")
       return
     }
 
-    toast.success("Saldo inicial actualizado")
-    setEditBalanceAccount(null)
-    setEditInitialBalance("")
+    setSavingBalance(true)
+    try {
+      await bankAccountApi(`/api/bank-accounts/${editBalanceAccount.ids[0]}/initial-balance`, "POST", {
+        value,
+        balance_date: editBalanceDate,
+        reason: editBalanceReason,
+      })
+    } catch (err) {
+      toast.error("Error al guardar el saldo inicial: " + (err as Error).message)
+      return
+    } finally {
+      setSavingBalance(false)
+    }
+
+    toast.success("Saldo inicial guardado y registrado en el historial")
+    closeEditBalance()
     fetchBankAccounts()
   }
 
@@ -251,21 +273,17 @@ export default function IncomesPage() {
   }
 
   const fetchBankAccounts = async () => {
-    let query = supabase
+    // Se cargan las cuentas de todas las agencias para reconocer las compartidas;
+    // el filtro por agencia se aplica al armar las tarjetas.
+    const { data, error } = await supabase
       .from("bank_accounts")
       .select(`
-        id, bank_name, account_name, account_number, clabe, account_type, is_primary, current_balance, initial_balance,
+        id, bank_name, account_name, account_number, clabe, account_type, is_primary, current_balance, initial_balance, initial_balance_date,
         currency:currencies(code, symbol),
         agency:agencies(id, name)
       `)
       .eq("is_active", true)
       .order("bank_name")
-
-    if (selectedAgency !== "all") {
-      query = query.eq("agency_id", selectedAgency)
-    }
-
-    const { data, error } = await query
     
     if (error) {
       console.error("Error fetching bank accounts:", error)
@@ -452,40 +470,47 @@ export default function IncomesPage() {
   // tarjeta (mismo nombre, número de cuenta/CLABE y moneda), sumando sus saldos.
   // Un banco propio de una sola agencia se muestra con su etiqueta de agencia.
   const displayAccounts: DisplayAccount[] = (() => {
-    const groups = new Map<string, DisplayAccount>()
+    const groups = new Map<string, BankAccount[]>()
     for (const acc of bankAccounts) {
-      const hasIdentifier = Boolean(acc.account_number || acc.clabe)
-      const key = [
-        (acc.bank_name || "").trim().toLowerCase(),
-        (acc.account_number || "").trim(),
-        (acc.clabe || "").trim(),
-        acc.currency?.code || "",
-        // Para cuentas sin número/CLABE (p. ej. Payoneer), el nombre las distingue
-        hasIdentifier ? "" : (acc.account_name || "").trim().toLowerCase(),
-      ].join("|")
-
-      const existing = groups.get(key)
-      if (!existing) {
-        groups.set(key, {
-          ...acc,
-          ids: [acc.id],
-          agencyNames: acc.agency?.name ? [acc.agency.name] : [],
-          isShared: false,
-        })
-      } else {
-        existing.ids.push(acc.id)
-        existing.initial_balance += acc.initial_balance || 0
-        existing.invoices_total += acc.invoices_total || 0
-        existing.capital_total += acc.capital_total || 0
-        existing.movements_total += acc.movements_total || 0
-        existing.current_balance += acc.current_balance || 0
-        if (acc.agency?.name && !existing.agencyNames.includes(acc.agency.name)) {
-          existing.agencyNames.push(acc.agency.name)
-        }
-        existing.isShared = existing.agencyNames.length > 1
-      }
+      const key = bankAccountGroupKey(acc, acc.currency?.code || "")
+      const rows = groups.get(key)
+      if (rows) rows.push(acc)
+      else groups.set(key, [acc])
     }
-    return Array.from(groups.values())
+
+    const result: DisplayAccount[] = []
+    for (const rows of groups.values()) {
+      const visible = selectedAgency === "all" ? rows : rows.filter((r) => r.agency?.id === selectedAgency)
+      if (visible.length === 0) continue
+
+      const agencyNames = [...new Set(rows.map((r) => r.agency?.name).filter((n): n is string => Boolean(n)))]
+      const isShared = agencyNames.length > 1
+      const initialExcluded = isShared && selectedAgency !== "all"
+      const sum = (pick: (r: BankAccount) => number) => visible.reduce((total, r) => total + (pick(r) || 0), 0)
+
+      const initial = initialExcluded ? 0 : sum((r) => r.initial_balance)
+      const invoices = sum((r) => r.invoices_total)
+      const capital = sum((r) => r.capital_total)
+      const movements = sum((r) => r.movements_total)
+      const dates = rows.map((r) => r.initial_balance_date).filter((d): d is string => Boolean(d)).sort()
+
+      result.push({
+        ...visible[0],
+        ids: rows.map((r) => r.id),
+        visibleIds: visible.map((r) => r.id),
+        agencyNames,
+        isShared,
+        accountInitialBalance: rows.reduce((total, r) => total + (r.initial_balance || 0), 0),
+        initialBalanceDate: dates.at(-1) ?? null,
+        initialExcluded,
+        initial_balance: initial,
+        invoices_total: invoices,
+        capital_total: capital,
+        movements_total: movements,
+        current_balance: initial + invoices + capital + movements,
+      })
+    }
+    return result
   })()
 
   return (
@@ -648,7 +673,7 @@ export default function IncomesPage() {
               size="sm"
               variant="outline"
               onClick={() => {
-                setNewCapital((prev) => ({ ...prev, bank_account_id: displayAccounts[0]?.ids[0] || "" }))
+                setNewCapital((prev) => ({ ...prev, bank_account_id: displayAccounts[0]?.visibleIds[0] || "" }))
                 setShowCapitalDialog(true)
               }}
               disabled={displayAccounts.length === 0}
@@ -656,22 +681,26 @@ export default function IncomesPage() {
               <PiggyBank className="mr-2 h-4 w-4" />
               Ingreso de Capital
             </Button>
-            <Button size="sm" onClick={() => setShowAddAccountDialog(true)}>
-              <Plus className="mr-2 h-4 w-4" />
-              Agregar Cuenta
-            </Button>
+            {canManage && (
+              <Button size="sm" onClick={() => setShowAddAccountDialog(true)}>
+                <Plus className="mr-2 h-4 w-4" />
+                Agregar Cuenta
+              </Button>
+            )}
           </div>
         </div>
         
-        {bankAccounts.length === 0 ? (
+        {displayAccounts.length === 0 ? (
           <Card>
             <CardContent className="flex flex-col items-center justify-center py-8">
               <Landmark className="h-12 w-12 text-muted-foreground/50 mb-4" />
               <p className="text-muted-foreground">No hay cuentas bancarias registradas</p>
-              <Button variant="link" className="mt-2" onClick={() => setShowAddAccountDialog(true)}>
-                <Plus className="mr-2 h-4 w-4" />
-                Agregar cuenta bancaria
-              </Button>
+              {canManage && (
+                <Button variant="link" className="mt-2" onClick={() => setShowAddAccountDialog(true)}>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Agregar cuenta bancaria
+                </Button>
+              )}
             </CardContent>
           </Card>
         ) : (
@@ -717,18 +746,22 @@ export default function IncomesPage() {
                   }`}>
                     <div className="flex items-center justify-between mb-1">
                       <p className="text-xs text-muted-foreground">Saldo Actual</p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditBalanceAccount(bank)
-                          setEditInitialBalance(String(bank.initial_balance ?? 0))
-                        }}
-                        className="text-muted-foreground hover:text-foreground transition-colors"
-                        aria-label="Editar saldo inicial"
-                        title="Editar saldo inicial"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditBalanceAccount(bank)
+                            setEditInitialBalance(String(bank.accountInitialBalance ?? 0))
+                            setEditBalanceDate(bank.initialBalanceDate ?? "")
+                            setEditBalanceReason("")
+                          }}
+                          className="text-muted-foreground hover:text-foreground transition-colors"
+                          aria-label="Editar saldo inicial"
+                          title="Editar saldo inicial"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                     <p className={`text-xl font-bold ${
                       bank.currency?.code === "MXN" 
@@ -744,11 +777,23 @@ export default function IncomesPage() {
                   {/* Desglose del saldo */}
                   <div className="text-xs space-y-1 rounded-lg border p-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">Saldo inicial</span>
-                      <span className="font-medium">
-                        {bank.currency?.symbol || "$"}{(bank.initial_balance || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 })}
+                      <span className="text-muted-foreground">
+                        {bank.isShared ? "Saldo inicial de la cuenta" : "Saldo inicial"}
+                      </span>
+                      <span className={`font-medium ${bank.initialExcluded ? "text-muted-foreground line-through" : ""}`}>
+                        {bank.currency?.symbol || "$"}{(bank.accountInitialBalance || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 })}
                       </span>
                     </div>
+                    {(bank.initialBalanceDate || bank.isShared) && (
+                      <p className="text-muted-foreground leading-relaxed">
+                        {bank.initialBalanceDate ? `Al ${formatDateOnly(bank.initialBalanceDate)}. ` : ""}
+                        {bank.isShared
+                          ? bank.initialExcluded
+                            ? "Cuenta compartida: el saldo inicial se suma solo en la vista Global."
+                            : `Capturado una sola vez para ${bank.agencyNames.join(" y ")}.`
+                          : ""}
+                      </p>
+                    )}
                     <div className="flex items-center justify-between">
                       <span className="text-muted-foreground">Pagos recibidos</span>
                       <span className="font-medium">
@@ -793,12 +838,18 @@ export default function IncomesPage() {
                       )}
                     </div>
                   )}
-                  <Button asChild variant="outline" size="sm" className="w-full mt-2">
-                    <Link href={`/dashboard/payments/movements?bank=${encodeURIComponent(bank.bank_name)}`}>
-                      <ArrowLeftRight className="mr-2 h-4 w-4" />
-                      Movimientos
-                    </Link>
-                  </Button>
+                  <div className="mt-2 flex gap-2">
+                    <Button asChild variant="outline" size="sm" className="flex-1">
+                      <Link href={`/dashboard/payments/movements?bank=${encodeURIComponent(bank.bank_name)}`}>
+                        <ArrowLeftRight className="mr-2 h-4 w-4" />
+                        Movimientos
+                      </Link>
+                    </Button>
+                    <Button variant="outline" size="sm" className="flex-1" onClick={() => setHistoryAccount(bank)}>
+                      <History className="mr-2 h-4 w-4" />
+                      Historial
+                    </Button>
+                  </div>
                 </CardContent>
               </Card>
             ))}
@@ -957,19 +1008,9 @@ export default function IncomesPage() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-2">
-                <Label htmlFor="initial_balance">Saldo Inicial</Label>
-                <Input
-                  id="initial_balance"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={newAccount.initial_balance}
-                  onChange={(e) => setNewAccount({ ...newAccount, initial_balance: e.target.value })}
-                  placeholder="0.00"
-                />
-                <p className="text-xs text-muted-foreground">Saldo con el que arranca la cuenta.</p>
-              </div>
+              <p className="text-xs text-muted-foreground leading-relaxed self-end">
+                La cuenta se crea con saldo inicial en 0. Después captúralo con el lápiz, con la fecha del estado de cuenta y el motivo.
+              </p>
             </div>
           </div>
           <DialogFooter>
@@ -984,7 +1025,7 @@ export default function IncomesPage() {
       </Dialog>
 
       {/* Dialog: Editar saldo inicial */}
-      <Dialog open={!!editBalanceAccount} onOpenChange={(open) => { if (!open) { setEditBalanceAccount(null); setEditInitialBalance("") } }}>
+      <Dialog open={!!editBalanceAccount} onOpenChange={(open) => { if (!open) closeEditBalance() }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Editar Saldo Inicial</DialogTitle>
@@ -994,28 +1035,56 @@ export default function IncomesPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="edit_initial_balance">Saldo Inicial</Label>
-              <Input
-                id="edit_initial_balance"
-                type="number"
-                step="0.01"
-                value={editInitialBalance}
-                onChange={(e) => setEditInitialBalance(e.target.value)}
-                placeholder="0.00"
-              />
-              <p className="text-xs text-muted-foreground">
-                Este monto es la base del saldo; se le suman las facturas cobradas y las aportaciones de capital.
+            <p className="text-sm text-muted-foreground">
+              Valor actual: {editBalanceAccount?.currency?.symbol || "$"}
+              {(editBalanceAccount?.accountInitialBalance || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 })}
+              {editBalanceAccount?.initialBalanceDate ? ` al ${formatDateOnly(editBalanceAccount.initialBalanceDate)}` : " (sin fecha)"}
+            </p>
+            {editBalanceAccount?.isShared && (
+              <p className="rounded-md border p-2 text-xs text-muted-foreground leading-relaxed">
+                Cuenta compartida por {editBalanceAccount.agencyNames.join(" y ")}. El saldo se captura una sola vez para la cuenta, no por agencia.
               </p>
-              {editBalanceAccount?.isShared && (
-                <p className="text-xs text-muted-foreground">
-                  Este banco es compartido por {editBalanceAccount.agencyNames.join(" y ")}; el saldo inicial se aplica una sola vez a la cuenta.
-                </p>
-              )}
+            )}
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="edit_initial_balance">Saldo inicial *</Label>
+                <Input
+                  id="edit_initial_balance"
+                  type="number"
+                  step="0.01"
+                  value={editInitialBalance}
+                  onChange={(e) => setEditInitialBalance(e.target.value)}
+                  placeholder="0.00"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="edit_balance_date">Fecha del saldo *</Label>
+                <Input
+                  id="edit_balance_date"
+                  type="date"
+                  max={todayInMexicoCity()}
+                  value={editBalanceDate}
+                  onChange={(e) => setEditBalanceDate(e.target.value)}
+                />
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              El día al que corresponde el saldo, según el estado de cuenta. Se le suman los pagos, el capital y los movimientos.
+            </p>
+            <div className="space-y-2">
+              <Label htmlFor="edit_balance_reason">Motivo *</Label>
+              <Textarea
+                id="edit_balance_reason"
+                value={editBalanceReason}
+                onChange={(e) => setEditBalanceReason(e.target.value)}
+                placeholder="Ej: Saldo según estado de cuenta de BANREGIO al corte"
+                rows={2}
+                maxLength={1000}
+              />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setEditBalanceAccount(null); setEditInitialBalance("") }}>
+            <Button variant="outline" onClick={closeEditBalance}>
               Cancelar
             </Button>
             <Button onClick={handleSaveInitialBalance} disabled={savingBalance}>
@@ -1049,7 +1118,7 @@ export default function IncomesPage() {
                 </SelectTrigger>
                 <SelectContent>
                   {displayAccounts.map((bank) => (
-                    <SelectItem key={bank.ids[0]} value={bank.ids[0]}>
+                    <SelectItem key={bank.visibleIds[0]} value={bank.visibleIds[0]}>
                       {bank.account_name || bank.bank_name}
                       {bank.currency?.code ? ` (${bank.currency.code})` : ""}
                     </SelectItem>
@@ -1101,6 +1170,16 @@ export default function IncomesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <BankAccountHistoryDialog
+        account={historyAccount}
+        canManage={canManage}
+        onOpenChange={(open) => { if (!open) setHistoryAccount(null) }}
+        onChanged={() => {
+          setHistoryAccount(null)
+          fetchBankAccounts()
+        }}
+      />
     </div>
   )
 }
