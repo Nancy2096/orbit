@@ -164,20 +164,16 @@ function totals(entries) {
 
 async function balances(c) {
   const { rows } = await c.query(
-    `select b.id, b.bank_name, a.name as agency, b.initial_balance, b.initial_balance_date,
-            coalesce(sum(m.amount) filter (where m.movement_type = 'salida'), 0) as salidas,
-            coalesce(sum(m.amount) filter (where m.movement_type <> 'salida'), 0) as entradas
-       from bank_accounts b
+    `select b.id, b.bank_name, a.name as agency, v.initial_balance, v.payments_total,
+            v.capital_total, v.movements_total, v.balance
+       from bank_account_balances v
+       join bank_accounts b on b.id = v.bank_account_id
        left join agencies a on a.id = b.agency_id
-       left join bank_movements m on m.bank_account_id = b.id
       where b.id = any($1::uuid[])
-      group by b.id, a.name order by b.bank_name, a.name`,
+      order by b.bank_name, a.name`,
     [[...BANREGIO_PESOS_ROWS, "bd20d874-ebc4-4cd4-bef0-1adf6fb6f58e"]],
   )
-  return rows.map((r) => ({
-    ...r,
-    balance: round2(Number(r.initial_balance) + Number(r.entradas) - Number(r.salidas)),
-  }))
+  return rows.map((r) => ({ ...r, balance: round2(Number(r.balance)) }))
 }
 
 async function buildPlan(c) {
@@ -264,11 +260,13 @@ function printPlan(plan, before, after) {
   console.log(`\nLíneas de la nómina: ${entries.length} colaboradores (Esther no, porque no está en Personal)`)
   console.log(`No pagados, fuera de las líneas: ${NOT_PAID.map((n) => n.name).join(", ")}`)
 
-  console.log("\nSaldos (saldo inicial + entradas − salidas registradas):")
+  console.log("\nSaldos (vista bank_account_balances, la misma de la pantalla de Bancos):")
   for (const b of before) {
     const a = after.find((x) => x.id === b.id)
     console.log(`  ${b.bank_name} · ${b.agency ?? "(sin agencia)"}: ${fmt(b.balance)} -> ${fmt(a.balance)}`)
   }
+  const shared = (list) => round2(list.filter((x) => BANREGIO_PESOS_ROWS.includes(x.id)).reduce((s, x) => s + x.balance, 0))
+  console.log(`  BANREGIO pesos ***0044 (total de la cuenta compartida): ${fmt(shared(before))} -> ${fmt(shared(after))}`)
 
   if (plan.problems.length) {
     console.log("\nNO SE PUEDE APLICAR:")
@@ -365,11 +363,12 @@ async function apply(c, plan) {
       [periodBefore, periodAfter, JSON.stringify(mRows), JSON.stringify(movementsAfter), userId],
     )
 
-    const audit = (staffId, action, before, after) =>
+    // payroll_audit_log_action_check solo admite acciones conocidas; el tipo concreto va en "kind".
+    const audit = (staffId, kind, before, after) =>
       c.query(
         `insert into payroll_audit_log (period_id, staff_id, action, reason, before, after, user_id)
-         values ($1, $2, $3, $4, $5, $6, $7)`,
-        [PERIOD_ID, staffId, action, REASON, before, after, userId],
+         values ($1, $2, 'breakdown_lines_rebuilt', $3, $4, $5, $6)`,
+        [PERIOD_ID, staffId, REASON, before && { kind, ...before }, { kind, ...after }, userId],
       )
     await audit(
       null,
@@ -442,8 +441,8 @@ async function revert(c) {
     await c.query("update fix_backup.payroll_aug1_2026_rebuild set reverted_at = now(), reverted_by = $2 where id = $1", [r.id, userId])
     await c.query(
       `insert into payroll_audit_log (period_id, staff_id, action, reason, before, after, user_id)
-       values ($1, null, 'payroll_rebuilt_from_finance_excel_reverted', $2, $3, $4, $5)`,
-      [PERIOD_ID, reason, { backup_id: r.id }, { restored: true }, userId],
+       values ($1, null, 'breakdown_lines_rebuild_reverted', $2, $3, $4, $5)`,
+      [PERIOD_ID, reason, { kind: "payroll_rebuilt_from_finance_excel", backup_id: r.id }, { kind: "payroll_rebuilt_from_finance_excel", restored: true }, userId],
     )
     await c.query("commit")
     console.log("Revertido.")
