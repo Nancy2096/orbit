@@ -2,7 +2,7 @@ import "server-only"
 
 import { NextResponse } from "next/server"
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { createClient } from "@/lib/supabase/server"
+import { getServerIdentity } from "@/lib/server-identity"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { BANK_ACCOUNT_TYPES, bankAccountGroupKey, type BankAuditAction } from "@/lib/bank-account-identity"
 import { UUID_RE } from "@/lib/api-module-access"
@@ -20,17 +20,14 @@ export const apiError = (error: string, status = 400) => NextResponse.json({ err
 // Solo superadmin y finanzas pueden crear, editar, desactivar o borrar cuentas
 // bancarias y capturar su saldo inicial. Se valida contra el rol en la base.
 export async function requireBankAdmin(): Promise<BankAdmin | NextResponse> {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return apiError("No autenticado", 401)
+  const identity = await getServerIdentity()
+  if (!identity) return apiError("No autenticado", 401)
 
   const service = createAdminClient()
   const { data: row } = await service
     .from("users")
     .select("first_name, last_name, email, is_active, role:roles(name)")
-    .eq("id", user.id)
+    .eq("id", identity.userId)
     .maybeSingle()
   const role = row ? (Array.isArray(row.role) ? row.role[0] : row.role) : null
   const roleName = (role as { name?: string } | null)?.name
@@ -39,8 +36,8 @@ export async function requireBankAdmin(): Promise<BankAdmin | NextResponse> {
   }
 
   const userName =
-    [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || row.email || user.email || user.id
-  return { userId: user.id, userName, service }
+    [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || row.email || identity.email || identity.userId
+  return { userId: identity.userId, userName, service }
 }
 
 const GROUP_COLUMNS =
