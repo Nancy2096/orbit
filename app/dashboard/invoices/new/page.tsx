@@ -7,7 +7,15 @@ import { createClient } from "@/lib/supabase/client"
 import { addMonthsToDateString } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
+import {
+  MIN_RECORD_DATE,
+  MAX_RECORD_DATE,
+  HISTORICAL_MIN_DATE,
+  HISTORICAL_MAX_DATE,
+  canManageHistorical,
+} from "@/lib/date-limits"
+import { usePermissions } from "@/components/dashboard/permissions-provider"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import {
@@ -150,6 +158,10 @@ const paymentMethods = [
 export default function NewInvoicePage() {
   const router = useRouter()
   const supabase = createClient()
+  const { roleName } = usePermissions()
+  const canRegisterHistorical = canManageHistorical(roleName)
+  const [isHistorical, setIsHistorical] = useState(false)
+  const [satFolio, setSatFolio] = useState("")
   const [loading, setLoading] = useState(false)
   const [agencies, setAgencies] = useState<Agency[]>([])
   const [clients, setClients] = useState<Client[]>([])
@@ -671,6 +683,17 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
   // El folio se incrementa de forma permanente: aunque la factura se cancele,
   // ese folio no se reutiliza.
   const reserveInvoiceNumber = async () => {
+    if (isHistorical) {
+      const { data, error } = await supabase.rpc("next_historical_folio", {
+        p_agency_id: formData.agency_id,
+        p_kind: "invoice",
+        p_date: formData.issue_date,
+      })
+      if (error || !data) {
+        throw new Error(error?.message || "No se pudo reservar el folio histórico")
+      }
+      return data as string
+    }
     const { data, error } = await supabase.rpc("next_invoice_folio", {
       p_agency_id: formData.agency_id,
     })
@@ -719,6 +742,8 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
         project_id: formData.project_id || null,
         invoice_number: invoiceNumber,
         invoice_type: formData.invoice_type,
+        is_historical: isHistorical,
+        sat_folio: isHistorical ? satFolio.trim() || null : null,
         status: "draft",
         issue_date: formData.issue_date,
         due_date: formData.due_date || null,
@@ -831,17 +856,59 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                     <Label htmlFor="invoice_number">Número de Factura</Label>
                     <Input
                       id="invoice_number"
-                      value={folioPreview}
+                      value={isHistorical ? "HIS-AAAA-####" : folioPreview}
                       readOnly
                       disabled
                       className="font-mono bg-muted"
                       placeholder={formData.agency_id ? "Generando folio..." : "Selecciona una agencia"}
                     />
                     <p className="text-xs text-muted-foreground">
-                      Folio consecutivo. Se asigna al guardar y no se reutiliza aunque la factura se cancele.
+                      {isHistorical
+                        ? "Folio histórico propio de la agencia, por año de emisión. No mueve la serie FAC."
+                        : "Folio consecutivo. Se asigna al guardar y no se reutiliza aunque la factura se cancele."}
                     </p>
                   </div>
                 </div>
+
+                {canRegisterHistorical && (
+                  <div className="flex flex-col gap-3 rounded-lg border p-4">
+                    <div className="flex items-start gap-3">
+                      <Checkbox
+                        id="is_historical"
+                        checked={isHistorical}
+                        onCheckedChange={(checked) => {
+                          const next = checked === true
+                          setIsHistorical(next)
+                          setFormData((prev) => ({
+                            ...prev,
+                            issue_date: next ? "" : new Date().toISOString().split("T")[0],
+                            due_date: "",
+                          }))
+                          if (!next) setSatFolio("")
+                        }}
+                      />
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="is_historical">Factura histórica (anterior a 2026)</Label>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          Para facturas emitidas antes de usar Orbit. Acepta fechas desde 01/01/2015 hasta 31/12/2025.
+                          Solo superadmin y finanzas.
+                        </p>
+                      </div>
+                    </div>
+                    {isHistorical && (
+                      <div className="flex flex-col gap-2">
+                        <Label htmlFor="sat_folio">Folio fiscal del SAT</Label>
+                        <Input
+                          id="sat_folio"
+                          value={satFolio}
+                          onChange={(e) => setSatFolio(e.target.value)}
+                          placeholder="Folio o UUID de la factura timbrada"
+                          className="font-mono"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid gap-4 md:grid-cols-2">
                   <div className="space-y-2">
@@ -1092,8 +1159,8 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                     <Input
                       id="issue_date"
                       type="date"
-                      min={MIN_RECORD_DATE}
-                      max={MAX_RECORD_DATE}
+                      min={isHistorical ? HISTORICAL_MIN_DATE : MIN_RECORD_DATE}
+                      max={isHistorical ? HISTORICAL_MAX_DATE : MAX_RECORD_DATE}
                       value={formData.issue_date}
                       onChange={(e) => setFormData({ ...formData, issue_date: e.target.value })}
                       required
@@ -1128,7 +1195,7 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                       type="date"
                       required
                       aria-required="true"
-                      min={MIN_RECORD_DATE}
+                      min={isHistorical ? HISTORICAL_MIN_DATE : MIN_RECORD_DATE}
                       max={MAX_RECORD_DATE}
                       value={formData.due_date}
                       onChange={(e) => setFormData({ ...formData, due_date: e.target.value })}

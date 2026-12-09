@@ -1,6 +1,10 @@
 -- Rango de fechas permitido en nómina, gastos, pagos, facturas y bancos: 01/01/2026 a 31/12/2030.
 -- Solo se valida una fecha cuando se inserta o cuando cambia, así los registros viejos
 -- fuera de rango se pueden seguir editando en otros campos sin corregir la fecha.
+--
+-- Excepción de históricos: un argumento que empieza con '@' nombra una columna booleana
+-- (invoices.is_historical, payments.is_pre_orbit). Si está en true, el mínimo baja a 01/01/2015.
+-- Quién puede poner esa marca lo controla scripts/historical_invoices_setup.sql (superadmin y finanzas).
 
 create or replace function public.enforce_record_date_range()
 returns trigger
@@ -13,8 +17,15 @@ declare
   new_val text;
   old_val text;
   d date;
+  v_min date := date '2026-01-01';
 begin
   foreach col in array tg_argv loop
+    if left(col, 1) = '@' then
+      if coalesce((to_jsonb(new) ->> substr(col, 2))::boolean, false) then
+        v_min := date '2015-01-01';
+      end if;
+      continue;
+    end if;
     new_val := to_jsonb(new) ->> col;
     if new_val is null then
       continue;
@@ -26,9 +37,9 @@ begin
       end if;
     end if;
     d := new_val::date;
-    if d < date '2026-01-01' or d > date '2030-12-31' then
-      raise exception 'La fecha % debe estar entre 01/01/2026 y 31/12/2030 (se recibió %).',
-        col, to_char(d, 'DD/MM/YYYY')
+    if d < v_min or d > date '2030-12-31' then
+      raise exception 'La fecha % debe estar entre % y 31/12/2030 (se recibió %).',
+        col, to_char(v_min, 'DD/MM/YYYY'), to_char(d, 'DD/MM/YYYY')
         using errcode = 'check_violation';
     end if;
   end loop;
@@ -52,11 +63,11 @@ create trigger trg_00_date_range before insert or update on public.expenses
 
 drop trigger if exists trg_00_date_range on public.payments;
 create trigger trg_00_date_range before insert or update on public.payments
-  for each row execute function public.enforce_record_date_range('payment_date');
+  for each row execute function public.enforce_record_date_range('@is_pre_orbit', 'payment_date');
 
 drop trigger if exists trg_00_date_range on public.invoices;
 create trigger trg_00_date_range before insert or update on public.invoices
-  for each row execute function public.enforce_record_date_range('issue_date', 'due_date');
+  for each row execute function public.enforce_record_date_range('@is_historical', 'issue_date', 'due_date');
 
 drop trigger if exists trg_00_date_range on public.bank_movements;
 create trigger trg_00_date_range before insert or update on public.bank_movements
