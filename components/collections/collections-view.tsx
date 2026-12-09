@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { AGING_BUCKETS, SUGGESTED_ACTION_LABELS, activityLabel, type AgingBucket } from "@/lib/collections/rules"
@@ -134,8 +135,13 @@ export function CollectionsView() {
   const [selectedCurrency, setSelectedCurrency] = useState("MXN")
   const [openClientId, setOpenClientId] = useState<string | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
+  const [includeHistorical, setIncludeHistorical] = useState(false)
 
-  const { data, error, isLoading } = useSWR<CollectionsSummary>(`/api/collections?agency=${agency}`, fetcher)
+  const { data, error, isLoading } = useSWR<CollectionsSummary>(
+    `/api/collections?agency=${agency}&historical=${includeHistorical ? "1" : "0"}`,
+    fetcher,
+    { keepPreviousData: true },
+  )
 
   const currencies = data?.currencies ?? []
   const currency = currencies.includes(selectedCurrency) ? selectedCurrency : (currencies[0] ?? "MXN")
@@ -190,6 +196,23 @@ export function CollectionsView() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 rounded-md border px-3 py-2">
+            <Switch
+              id="include-historical"
+              checked={includeHistorical}
+              onCheckedChange={setIncludeHistorical}
+              aria-describedby="include-historical-hint"
+            />
+            <Label htmlFor="include-historical" className="text-sm font-normal">
+              Incluir históricas
+              {data && data.historicalOpenCount > 0 && (
+                <span className="ml-1 text-muted-foreground">({data.historicalOpenCount})</span>
+              )}
+            </Label>
+            <span id="include-historical-hint" className="sr-only">
+              Suma las facturas de antes de Orbit a los indicadores. La tabla siempre las muestra.
+            </span>
+          </div>
           <Button onClick={() => setDialog({ kind: "promise", target: null })} disabled={!data || data.rows.length === 0}>
             <CalendarPlus data-icon="inline-start" />
             Registrar Compromiso de Pago

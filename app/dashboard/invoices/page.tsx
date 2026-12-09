@@ -67,6 +67,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Label } from "@/components/ui/label"
+import { Switch } from "@/components/ui/switch"
 import { OPEN_INVOICE_STATUSES } from "@/lib/collections/rules"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "sonner"
@@ -74,6 +75,7 @@ import { toast } from "sonner"
 interface Invoice {
   id: string
   invoice_number: string
+  is_historical?: boolean | null
   third_party_payment_id?: string | null
   invoice_type: string
   status: string
@@ -121,6 +123,7 @@ export default function InvoicesPage() {
   const [searchTerm, setSearchTerm] = useState("")
   const [selectedAgency, setSelectedAgency] = useState<string>("all")
   const [selectedStatus, setSelectedStatus] = useState<string>("all")
+  const [includeHistoricalOverdue, setIncludeHistoricalOverdue] = useState(false)
   // Filtro por fecha de emisión: preset (mes/rango) + valores personalizados.
   const [datePreset, setDatePreset] = useState<string>("all")
   const [selectedMonth, setSelectedMonth] = useState<string>("")
@@ -747,12 +750,16 @@ if (agencyId) {
   const isOpenInvoice = (inv: Invoice) =>
     (OPEN_INVOICE_STATUSES as readonly string[]).includes(inv.status)
   const pendingByCur = sumByCurrency(isOpenInvoice, "balance_due")
+  const isOverdueInvoice = (inv: Invoice) =>
+    inv.status === "overdue" ||
+    (isOpenInvoice(inv) && !!inv.due_date && String(inv.due_date).slice(0, 10) < todayStr)
   const overdueByCur = sumByCurrency(
-    (inv) =>
-      inv.status === "overdue" ||
-      (isOpenInvoice(inv) && !!inv.due_date && String(inv.due_date).slice(0, 10) < todayStr),
+    (inv) => isOverdueInvoice(inv) && (includeHistoricalOverdue || !inv.is_historical),
     "balance_due",
   )
+  const historicalOverdueCount = filteredInvoices.filter(
+    (inv) => inv.is_historical && isOverdueInvoice(inv),
+  ).length
   const paidByCur = sumByCurrency((inv) => inv.status === "paid", "total_amount")
   const hasDateFilter = datePreset !== "all"
 
@@ -1027,6 +1034,16 @@ if (agencyId) {
           <CardContent>
             {renderMoneySplit(overdueByCur, "text-destructive")}
             <p className="mt-1 text-xs text-muted-foreground">Requiere atención</p>
+            <div className="mt-2 flex items-center gap-2">
+              <Switch
+                id="overdue-include-historical"
+                checked={includeHistoricalOverdue}
+                onCheckedChange={setIncludeHistoricalOverdue}
+              />
+              <Label htmlFor="overdue-include-historical" className="text-xs font-normal text-muted-foreground">
+                Incluir históricas{historicalOverdueCount > 0 ? ` (${historicalOverdueCount})` : ""}
+              </Label>
+            </div>
           </CardContent>
         </Card>
         <Card>
@@ -1297,6 +1314,11 @@ if (agencyId) {
                         >
                           {invoice.invoice_number}
                         </Link>
+                        {invoice.is_historical && (
+                          <Badge variant="outline" className="ml-2" title="Factura previa a Orbit">
+                            Histórica
+                          </Badge>
+                        )}
                         {invoice.third_party_payment_id && (
                           <Badge variant="outline" className="ml-2 border-amber-300 bg-amber-50 text-amber-800">
                             Pago de Tercero

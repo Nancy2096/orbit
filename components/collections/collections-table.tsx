@@ -64,6 +64,22 @@ export function buildCollectionsColumns(onOpen: (row: CollectionRow) => void): D
                 En pausa
               </Badge>
             )}
+            {row.clientInactive && (
+              <Badge variant="outline" className="shrink-0 text-muted-foreground">
+                Inactivo
+              </Badge>
+            )}
+            {row.historicalInvoiceNumbers.length > 0 && (
+              <Badge
+                variant="outline"
+                className="shrink-0"
+                title={`Facturas previas a Orbit: ${row.historicalInvoiceNumbers.join(", ")}`}
+              >
+                {row.historicalInvoiceNumbers.length === row.invoiceCount
+                  ? "Histórica"
+                  : `Histórica ${row.historicalInvoiceNumbers.length}/${row.invoiceCount}`}
+              </Badge>
+            )}
           </span>
           <div className="flex min-w-0 flex-wrap gap-1">
             {row.accounts.slice(0, 2).map((name) => (

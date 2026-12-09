@@ -55,7 +55,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Input } from "@/components/ui/input"
-import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE, HISTORICAL_MAX_DATE, canManageHistorical } from "@/lib/date-limits"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
@@ -100,6 +101,7 @@ interface Payment {
   reference_number: string | null
   status: string
   bank_account_id: string | null
+  is_historical?: boolean
 }
 
 interface PaymentCommission {
@@ -194,6 +196,7 @@ export default function InvoiceDetailPage() {
   const { roleName } = usePermissions()
   // La base (trigger payments_00_delete_guard) rechaza el borrado para los demás roles.
   const canDeletePayments = roleName === "superadmin" || roleName === "finanzas"
+  const [isPreOrbit, setIsPreOrbit] = useState(false)
 
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [items, setItems] = useState<InvoiceItem[]>([])
@@ -216,6 +219,7 @@ export default function InvoiceDetailPage() {
     bank_account_id: "",
     notes: "",
   })
+  const canRegisterPreOrbit = canManageHistorical(roleName) && invoice?.is_historical === true
 
   useEffect(() => {
     fetchInvoice()
@@ -428,6 +432,13 @@ export default function InvoiceDetailPage() {
       toast.error(`El abono no puede exceder el saldo pendiente (${formatCurrency(balance)})`)
       return
     }
+    const preOrbit = isPreOrbit && canRegisterPreOrbit
+    if (preOrbit && !(newPayment.payment_date >= invoice.issue_date && newPayment.payment_date <= HISTORICAL_MAX_DATE)) {
+      toast.error(
+        `Un pago previo a Orbit debe tener fecha entre la emisión (${formatDate(invoice.issue_date)}) y el 31/12/2025`,
+      )
+      return
+    }
     setActionLoading(true)
 
     const paymentNumber = await generatePaymentNumber()
@@ -435,6 +446,7 @@ export default function InvoiceDetailPage() {
       setActionLoading(false)
       return
     }
+    // La base (trg_01_payment_historical) exige factura histórica, sin banco, rol de finanzas y nunca genera comisión.
     const { error: paymentError } = await supabase
       .from("payments")
       .insert({
@@ -446,11 +458,12 @@ export default function InvoiceDetailPage() {
         amount: newPayment.amount,
         currency_id: invoice.currency?.id,
         exchange_rate: invoice.exchange_rate,
-        payment_method: newPayment.payment_method,
+        payment_method: preOrbit ? "other" : newPayment.payment_method,
         reference_number: newPayment.reference_number || null,
-        bank_account_id: newPayment.bank_account_id || null,
+        bank_account_id: preOrbit ? null : newPayment.bank_account_id || null,
         status: "completed",
         notes: newPayment.notes || null,
+        ...(preOrbit ? { is_historical: true } : {}),
       })
 
     if (paymentError) {
@@ -460,8 +473,9 @@ export default function InvoiceDetailPage() {
     }
 
     // La base recalcula pagado, saldo y estado de la factura con sus abonos.
-    toast.success("Pago registrado")
+    toast.success(preOrbit ? "Pago previo a Orbit registrado" : "Pago registrado")
     setShowPaymentDialog(false)
+    setIsPreOrbit(false)
     setNewPayment({
       payment_date: new Date().toISOString().split("T")[0],
       amount: 0,
@@ -841,9 +855,18 @@ export default function InvoiceDetailPage() {
                   <TableBody>
                     {payments.map((payment) => (
                       <TableRow key={payment.id}>
-                        <TableCell className="font-medium">{payment.payment_number}</TableCell>
+                        <TableCell className="font-medium">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {payment.payment_number}
+                            {payment.is_historical && <Badge variant="outline">Previo a Orbit</Badge>}
+                          </div>
+                        </TableCell>
                         <TableCell>{formatDate(payment.payment_date)}</TableCell>
-                        <TableCell>{paymentMethods[payment.payment_method] || payment.payment_method}</TableCell>
+                        <TableCell>
+                          {payment.is_historical
+                            ? "Sin banco"
+                            : paymentMethods[payment.payment_method] || payment.payment_method}
+                        </TableCell>
                         <TableCell>{payment.reference_number || "-"}</TableCell>
                         <TableCell className="text-right font-medium text-green-600">
                           {formatCurrency(payment.amount)}
@@ -1096,13 +1119,35 @@ export default function InvoiceDetailPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
+            {canRegisterPreOrbit && (
+              <div className="flex items-start gap-3 rounded-md border p-3">
+                <Checkbox
+                  id="pre-orbit-payment"
+                  checked={isPreOrbit}
+                  onCheckedChange={(checked) => {
+                    const on = checked === true
+                    setIsPreOrbit(on)
+                    setNewPayment((prev) => ({
+                      ...prev,
+                      payment_date: on ? invoice.issue_date : new Date().toISOString().split("T")[0],
+                    }))
+                  }}
+                />
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="pre-orbit-payment">Pago previo a Orbit</Label>
+                  <p className="text-sm text-muted-foreground leading-relaxed">
+                    Pago recibido antes de 2026. Reduce el saldo de la factura, no suma en Bancos y no genera comisión.
+                  </p>
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Fecha de Pago</Label>
                 <Input
                   type="date"
-                  min={MIN_RECORD_DATE}
-                  max={MAX_RECORD_DATE}
+                  min={isPreOrbit ? invoice.issue_date : MIN_RECORD_DATE}
+                  max={isPreOrbit ? HISTORICAL_MAX_DATE : MAX_RECORD_DATE}
                   value={newPayment.payment_date}
                   onChange={(e) => setNewPayment({ ...newPayment, payment_date: e.target.value })}
                 />
@@ -1119,6 +1164,7 @@ export default function InvoiceDetailPage() {
                 />
               </div>
             </div>
+            {!isPreOrbit && (
             <div className="space-y-2">
               <Label>Método de Pago</Label>
               <Select
@@ -1135,7 +1181,8 @@ export default function InvoiceDetailPage() {
                 </SelectContent>
               </Select>
             </div>
-            {bankAccounts.length > 0 && (
+            )}
+            {!isPreOrbit && bankAccounts.length > 0 && (
               <div className="space-y-2">
                 <Label>Cuenta de Banco</Label>
                 <Select
