@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client"
 import { FinanceHistory } from "@/components/finance/finance-history"
 import { PaymentDateDialog, PaymentDateField, getPaymentDateError } from "@/components/finance/payment-date-dialog"
 import { formatDateOnly, todayInMexicoCity } from "@/lib/date-mx"
+import { EXPENSE_MOVEMENT_SOURCE } from "@/lib/expense-bank-movement"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -582,17 +583,36 @@ if (!formData.agency_id || !formData.vendor_id || !formData.client_id || !formDa
   // Borra la factura generada por un pago por cuenta de cliente con todos sus
   // registros (items, pagos, cobranza, promesas, correos) y el gasto generado.
   const deleteGeneratedInvoiceAndExpense = async (payment: ThirdPartyPayment) => {
-    const { error: expenseByIdError } = await supabase
-      .from("expenses")
-      .delete()
-      .eq("third_party_payment_id", payment.id)
-    const { error: expenseByNotesError } = await supabase
-      .from("expenses")
-      .delete()
-      .ilike("notes", `%Referencia: ${payment.payment_number}%`)
-    if (expenseByIdError || expenseByNotesError) {
-      console.error("Error deleting related expense:", expenseByIdError || expenseByNotesError)
-      throw new Error("No se pudo eliminar el gasto relacionado")
+    const [{ data: expensesById, error: findByIdError }, { data: expensesByNotes, error: findByNotesError }] =
+      await Promise.all([
+        supabase.from("expenses").select("id").eq("third_party_payment_id", payment.id),
+        supabase.from("expenses").select("id").ilike("notes", `%Referencia: ${payment.payment_number}%`),
+      ])
+    if (findByIdError || findByNotesError) {
+      console.error("Error finding related expense:", findByIdError || findByNotesError)
+      throw new Error("No se pudo consultar el gasto relacionado")
+    }
+    const expenseIds = Array.from(
+      new Set([...(expensesById || []), ...(expensesByNotes || [])].map((e) => e.id as string)),
+    )
+
+    if (expenseIds.length > 0) {
+      // La salida bancaria del gasto apunta a él por source_id y no tiene FK:
+      // si no se borra aquí, queda un movimiento huérfano en Bancos.
+      const { error: movementError } = await supabase
+        .from("bank_movements")
+        .delete()
+        .eq("source_type", EXPENSE_MOVEMENT_SOURCE)
+        .in("source_id", expenseIds)
+      if (movementError) {
+        console.error("Error deleting expense bank movement:", movementError)
+        throw new Error("No se pudo eliminar la salida bancaria del gasto relacionado")
+      }
+      const { error: expenseError } = await supabase.from("expenses").delete().in("id", expenseIds)
+      if (expenseError) {
+        console.error("Error deleting related expense:", expenseError)
+        throw new Error("No se pudo eliminar el gasto relacionado")
+      }
     }
 
     const { data: linkedInvoices } = await supabase
