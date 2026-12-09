@@ -17,6 +17,7 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
@@ -81,7 +82,70 @@ interface BankAccountLite {
   agency: { id: string; name: string } | null
 }
 
+interface MovementOrigin {
+  kind: string
+  label: string
+  href: string | null
+  missing: boolean
+  agencyName?: string | null
+  detail?: string | null
+  secondaryLabel?: string | null
+  secondaryHref?: string | null
+}
+
+function originText(origin: MovementOrigin | null | undefined) {
+  if (!origin) return "Manual"
+  const base = [origin.kind, origin.label, origin.agencyName].filter(Boolean).join(" · ")
+  return origin.missing ? `Origen eliminado: ${base}` : base
+}
+
+function OriginCell({ origin }: { origin: MovementOrigin | null | undefined }) {
+  if (!origin) return <span className="text-muted-foreground">Manual</span>
+  if (origin.missing) {
+    return (
+      <div className="flex min-w-0 flex-col">
+        <span className="font-medium text-red-600">Origen eliminado</span>
+        <span className="truncate text-xs text-muted-foreground">
+          {origin.kind} {origin.label}
+        </span>
+      </div>
+    )
+  }
+  const main = (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span className="truncate">{origin.label}</span>
+      {origin.agencyName ? (
+        <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[11px] font-normal">
+          {origin.agencyName}
+        </Badge>
+      ) : null}
+    </span>
+  )
+  return (
+    <div className="flex min-w-0 flex-col">
+      <span className="text-xs text-muted-foreground">{origin.kind}</span>
+      {origin.href ? (
+        <Link href={origin.href} className="min-w-0 font-medium text-primary underline-offset-4 hover:underline">
+          {main}
+        </Link>
+      ) : (
+        main
+      )}
+      {origin.detail ? <span className="truncate text-xs text-muted-foreground">{origin.detail}</span> : null}
+      {origin.secondaryLabel && origin.secondaryHref ? (
+        <Link
+          href={origin.secondaryHref}
+          className="truncate text-xs text-primary underline-offset-4 hover:underline"
+        >
+          {origin.secondaryLabel}
+        </Link>
+      ) : null}
+    </div>
+  )
+}
+
 interface Movement {
+  origin?: MovementOrigin | null
   id: string
   bank_account_id: string
   movement_type: "ingreso" | "salida"
@@ -134,6 +198,7 @@ function MovementsContent() {
   const [selectedAccountId, setSelectedAccountId] = useState<string>("all")
   const [dateFrom, setDateFrom] = useState<string>(() => getMonthRange().from)
   const [dateTo, setDateTo] = useState<string>(() => getMonthRange().to)
+  const [onlyMissingOrigin, setOnlyMissingOrigin] = useState(false)
   const [showDialog, setShowDialog] = useState(false)
   const [payrollTarget, setPayrollTarget] = useState<PayrollMovementTarget | null>(null)
   const [saving, setSaving] = useState(false)
@@ -195,7 +260,7 @@ function MovementsContent() {
       supabase
         .from("payments")
         .select(
-          "id, bank_account_id, amount, payment_date, reference_number, payment_number, notes, invoice:invoices(invoice_number), agency:agencies(name)",
+          "id, bank_account_id, amount, payment_date, reference_number, payment_number, notes, invoice_id, invoice:invoices(id, invoice_number), agency:agencies(name)",
         )
         .eq("status", "completed")
         .in("bank_account_id", accountIds),
@@ -209,7 +274,73 @@ function MovementsContent() {
     if (payRes.error) console.error("Error cargando cobros:", payRes.error)
     if (eqRes.error) console.error("Error cargando capital:", eqRes.error)
 
-    const bankMovs: Movement[] = ((bmRes.data as Record<string, unknown>[]) || []).map((m) => ({
+    const rawBank = (bmRes.data as Record<string, unknown>[]) || []
+    const sourceIdsOf = (type: string) => [
+      ...new Set(
+        rawBank.filter((m) => m.source_type === type && m.source_id).map((m) => m.source_id as string),
+      ),
+    ]
+    // A null result means the lookup failed, so the origin is unknown rather than deleted.
+    const fetchByIds = async (table: string, columns: string, ids: string[]) => {
+      const rows: Record<string, unknown>[] = []
+      for (let i = 0; i < ids.length; i += 100) {
+        const { data, error } = await supabase.from(table).select(columns).in("id", ids.slice(i, i + 100))
+        if (error) {
+          console.error(`Error verificando origen en ${table}:`, error)
+          return null
+        }
+        rows.push(...((data as unknown as Record<string, unknown>[]) || []))
+      }
+      return rows
+    }
+    const [expenseRows, payrollRows] = await Promise.all([
+      fetchByIds("expenses", "id, expense_number, third_party_payment_id, agency:agencies(name)", sourceIdsOf("expense")),
+      fetchByIds("payroll_periods", "id, period_name", sourceIdsOf("payroll_period")),
+    ])
+    const pctIds = [
+      ...new Set((expenseRows || []).map((e) => e.third_party_payment_id as string | null).filter(Boolean)),
+    ] as string[]
+    const pctRows = await fetchByIds("third_party_payments", "id, payment_number", pctIds)
+    const expenseById = expenseRows ? new Map(expenseRows.map((e) => [e.id as string, e])) : null
+    const payrollById = payrollRows ? new Map(payrollRows.map((p) => [p.id as string, p])) : null
+    const pctById = new Map((pctRows || []).map((p) => [p.id as string, p.payment_number as string]))
+
+    const bankOrigin = (m: Record<string, unknown>): MovementOrigin | null => {
+      const sourceType = m.source_type as string | null
+      const sourceId = m.source_id as string | null
+      const fallbackRef = (m.reference as string) || (m.description as string) || null
+      if (sourceType === "expense" && sourceId) {
+        if (!expenseById) return { kind: "Gasto", label: fallbackRef || "Gasto", href: null, missing: false }
+        const expense = expenseById.get(sourceId)
+        if (!expense) return { kind: "Gasto", label: fallbackRef || sourceId, href: null, missing: true }
+        const agency = Array.isArray(expense.agency) ? expense.agency[0] : expense.agency
+        const pctId = expense.third_party_payment_id as string | null
+        return {
+          kind: "Gasto",
+          label: expense.expense_number as string,
+          href: `/dashboard/expenses/${sourceId}`,
+          missing: false,
+          agencyName: (agency as { name?: string } | null)?.name ?? null,
+          secondaryLabel: pctId ? pctById.get(pctId) || "Pago por cuenta de cliente" : null,
+          secondaryHref: pctId ? "/dashboard/invoices/third-party" : null,
+        }
+      }
+      if (sourceType === "payroll_period" && sourceId) {
+        if (!payrollById) return { kind: "Nómina", label: fallbackRef || "Nómina", href: null, missing: false }
+        const period = payrollById.get(sourceId)
+        if (!period) return { kind: "Nómina", label: fallbackRef || sourceId, href: null, missing: true }
+        return {
+          kind: "Nómina",
+          label: (period.period_name as string) || "Periodo de nómina",
+          href: `/dashboard/hr/payroll/${sourceId}`,
+          missing: false,
+        }
+      }
+      return null
+    }
+
+    const bankMovs: Movement[] = rawBank.map((m) => ({
+      origin: bankOrigin(m),
       id: m.id as string,
       bank_account_id: m.bank_account_id as string,
       movement_type: m.movement_type as "ingreso" | "salida",
@@ -228,7 +359,24 @@ function MovementsContent() {
       const invoice = Array.isArray(p.invoice) ? p.invoice[0] : p.invoice
       const invoiceNumber = (invoice as { invoice_number?: string } | undefined)?.invoice_number
       const agency = Array.isArray(p.agency) ? p.agency[0] : p.agency
+      const invoiceId = (invoice as { id?: string } | undefined)?.id
+      const paymentLabel = (p.payment_number as string) || (p.reference_number as string) || "Abono"
+      const origin: MovementOrigin = invoiceId
+        ? {
+            kind: "Factura",
+            label: invoiceNumber || "Factura",
+            href: `/dashboard/invoices/${invoiceId}`,
+            missing: false,
+            detail: `Abono ${paymentLabel}`,
+          }
+        : {
+            kind: "Abono",
+            label: paymentLabel,
+            href: null,
+            missing: Boolean(p.invoice_id),
+          }
       return {
+        origin,
         agencyName: (agency as { name?: string } | undefined)?.name ?? null,
         id: `pay-${p.id as string}`,
         bank_account_id: p.bank_account_id as string,
@@ -249,6 +397,12 @@ function MovementsContent() {
       const type = e.transaction_type as string
       const isOut = type === "retiro" || type === "withdrawal" || type === "expense"
       return {
+        origin: {
+          kind: "Capital",
+          label: isOut ? "Retiro de capital" : "Aportación de capital",
+          href: `/dashboard/payments?capital=${e.bank_account_id as string}`,
+          missing: false,
+        },
         id: `eq-${e.id as string}`,
         bank_account_id: e.bank_account_id as string,
         movement_type: isOut ? "salida" : "ingreso",
@@ -361,10 +515,15 @@ function MovementsContent() {
 
   const filteredMovements = movements.filter((m) => {
     if (selectedAccountId !== "all" && m.bank_account_id !== selectedAccountId) return false
+    if (onlyMissingOrigin && !m.origin?.missing) return false
     if (dateFrom && m.movement_date < dateFrom) return false
     if (dateTo && m.movement_date > dateTo) return false
     return true
   })
+
+  const missingOriginCount = movements.filter(
+    (m) => m.origin?.missing && (selectedAccountId === "all" || m.bank_account_id === selectedAccountId),
+  ).length
 
   const accountById = new Map(accounts.map((a) => [a.id, a]))
   const symbol = accounts[0]?.currency?.symbol || "$"
@@ -411,6 +570,13 @@ function MovementsContent() {
           </button>
         )
       },
+    },
+    {
+      key: "origin",
+      label: "Origen",
+      width: 210,
+      fullText: (m) => originText(m.origin),
+      cell: (m) => <OriginCell origin={m.origin} />,
     },
     {
       key: "date",
@@ -523,6 +689,7 @@ function MovementsContent() {
         Tipo: isIngreso ? "Ingreso" : "Salida",
         Categoría: CATEGORY_LABELS[m.category] || m.category,
         Origen: SOURCE_LABELS[m.source],
+        "Registro de origen": originText(m.origin),
         Banco: acct?.bank_name ?? "",
         Cuenta: acct?.account_name ?? "",
         Agencia: acct?.agency?.name ?? "",
@@ -694,6 +861,26 @@ function MovementsContent() {
             >
               Todo
             </Button>
+          </div>
+          <div className="flex items-center gap-2 pb-2">
+            <Checkbox
+              id="only_missing_origin"
+              checked={onlyMissingOrigin}
+              onCheckedChange={(checked) => {
+                const enabled = checked === true
+                setOnlyMissingOrigin(enabled)
+                if (enabled) {
+                  setDateFrom("")
+                  setDateTo("")
+                }
+              }}
+            />
+            <Label htmlFor="only_missing_origin" className="font-normal">
+              Solo movimientos con origen eliminado
+              <span className={missingOriginCount > 0 ? "ml-1 font-medium text-red-600" : "ml-1 text-muted-foreground"}>
+                ({missingOriginCount})
+              </span>
+            </Label>
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

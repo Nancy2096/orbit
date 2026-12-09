@@ -90,6 +90,19 @@ export default function IncomesPage() {
   const [paidInvoices, setPaidInvoices] = useState<PaidInvoice[]>([])
   const [agencies, setAgencies] = useState<Agency[]>([])
   const [loading, setLoading] = useState(true)
+  const [highlightedCapitalId, setHighlightedCapitalId] = useState<string | null>(null)
+
+  // Bank movements link capital entries here as ?capital=<bank_account_id>.
+  useEffect(() => {
+    if (loading) return
+    const accountId = new URLSearchParams(window.location.search).get("capital")
+    if (!accountId) return
+    setHighlightedCapitalId(accountId)
+    const card = Array.from(document.querySelectorAll<HTMLElement>("[data-capital-ids]")).find((el) =>
+      (el.dataset.capitalIds || "").split(" ").includes(accountId),
+    )
+    card?.scrollIntoView({ behavior: "smooth", block: "center" })
+  }, [loading])
   const [selectedAgency, setSelectedAgency] = useState<string>("all")
   const [dateRange, setDateRange] = useState<string>("all")
   const [currencies, setCurrencies] = useState<Currency[]>([])
@@ -706,7 +719,13 @@ export default function IncomesPage() {
         ) : (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {displayAccounts.map((bank) => (
-              <Card key={bank.ids[0]} className="hover:shadow-md transition-shadow">
+              <Card
+                key={bank.ids[0]}
+                data-capital-ids={bank.ids.join(" ")}
+                className={`hover:shadow-md transition-shadow ${
+                  highlightedCapitalId && bank.ids.includes(highlightedCapitalId) ? "ring-2 ring-primary" : ""
+                }`}
+              >
                 <CardHeader className="pb-2">
                   <div className="flex items-start justify-between">
                     <div className="flex items-center gap-3">
@@ -800,7 +819,14 @@ export default function IncomesPage() {
                         +{bank.currency?.symbol || "$"}{(bank.invoices_total || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 })}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div
+                      data-capital-row
+                      className={`flex items-center justify-between ${
+                        highlightedCapitalId && bank.ids.includes(highlightedCapitalId)
+                          ? "-mx-1 rounded bg-primary/10 px-1 font-medium"
+                          : ""
+                      }`}
+                    >
                       <span className="text-muted-foreground">Aportaciones de capital</span>
                       <span className="font-medium">
                         {bank.capital_total >= 0 ? "+" : "-"}{bank.currency?.symbol || "$"}{Math.abs(bank.capital_total || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 })}
