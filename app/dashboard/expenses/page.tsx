@@ -48,6 +48,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import * as XLSX from "xlsx"
 import { syncExpenseBankMovement, EXPENSE_MOVEMENT_SOURCE } from "@/lib/expense-bank-movement"
+import { bankAccountGroupKey } from "@/lib/bank-account-identity"
 import {
   PAYMENT_RECEIPT_ACCEPT,
   PAYMENT_RECEIPT_REQUIRED,
@@ -181,6 +182,7 @@ interface BankAccount {
   account_name: string
   account_number: string | null
   current_balance: number | null
+  is_shared: boolean
   is_active: boolean
 }
 
@@ -1192,17 +1194,61 @@ const fetchApproversForStaff = async (staffId: string, _agencyId: string) => {
     setShowPaymentDialog(true)
 
     if (expense.agency?.id) {
-      const { data } = await supabase
-        .from("bank_accounts")
-        .select("id, agency_id, bank_name, account_name, account_number, current_balance, is_active")
-        .eq("agency_id", expense.agency.id)
-        .eq("is_active", true)
-        .order("is_primary", { ascending: false })
-        .order("bank_name")
-      setPaymentBankAccounts((data as BankAccount[]) || [])
+      setPaymentBankAccounts(await loadPaymentBankAccounts(expense.agency.id))
     } else {
       setPaymentBankAccounts([])
     }
+  }
+
+  // Saldo de cada banco desde la vista bank_account_balances, la misma fuente
+  // que Bancos. Una cuenta compartida entre agencias es una sola cuenta real,
+  // así que se suma el saldo de todas sus filas (igual que "Todas las agencias").
+  const loadPaymentBankAccounts = async (agencyId: string): Promise<BankAccount[]> => {
+    const { data: banks, error } = await supabase
+      .from("bank_accounts")
+      .select("id, agency_id, bank_name, account_name, account_number, clabe, currency_id, is_active")
+      .eq("is_active", true)
+      .order("is_primary", { ascending: false })
+      .order("bank_name")
+    if (error || !banks) {
+      console.error("Error cargando bancos:", error)
+      return []
+    }
+
+    const { data: balances, error: balancesError } = await supabase
+      .from("bank_account_balances")
+      .select("bank_account_id, balance")
+      .in("bank_account_id", banks.map((b) => b.id))
+    if (balancesError) console.error("Error cargando saldos:", balancesError)
+    const balanceById = new Map(
+      (balances || []).map((b: { bank_account_id: string; balance: number | string }) => [
+        b.bank_account_id,
+        Number(b.balance),
+      ]),
+    )
+
+    const groups = new Map<string, typeof banks>()
+    for (const bank of banks) {
+      const key = bankAccountGroupKey(bank, bank.currency_id || "")
+      groups.set(key, [...(groups.get(key) || []), bank])
+    }
+
+    return banks
+      .filter((bank) => bank.agency_id === agencyId)
+      .map((bank) => {
+        const group = groups.get(bankAccountGroupKey(bank, bank.currency_id || "")) || [bank]
+        const complete = !balancesError && group.every((row) => balanceById.has(row.id))
+        return {
+          id: bank.id,
+          agency_id: bank.agency_id,
+          bank_name: bank.bank_name,
+          account_name: bank.account_name,
+          account_number: bank.account_number,
+          is_active: bank.is_active,
+          is_shared: group.length > 1,
+          current_balance: complete ? group.reduce((sum, row) => sum + (balanceById.get(row.id) || 0), 0) : null,
+        }
+      })
   }
 
   // Marca el gasto como pagado, resta el monto total del banco seleccionado y
@@ -2690,16 +2736,25 @@ const resetExpenseForm = () => {
               {selectedPaymentBankId && (() => {
                 const bank = paymentBankAccounts.find((b) => b.id === selectedPaymentBankId)
                 if (!bank) return null
-                const amount = Number(selectedExpenseForPayment.total_amount || 0)
-                const newBalance = Number(bank.current_balance || 0) - amount
                 const symbol = selectedExpenseForPayment.currency?.symbol || "$"
+                if (bank.current_balance == null) {
+                  return (
+                    <p className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">
+                      No se pudo cargar el saldo de este banco. Revísalo en Bancos antes de pagar.
+                    </p>
+                  )
+                }
+                const amount = Number(selectedExpenseForPayment.total_amount || 0)
+                const newBalance = bank.current_balance - amount
                 return (
                   <div className="rounded-lg bg-muted p-3 text-sm">
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Saldo actual</span>
+                      <span className="text-muted-foreground">
+                        {bank.is_shared ? "Saldo actual (cuenta compartida)" : "Saldo actual"}
+                      </span>
                       <span>
                         {symbol}
-                        {Number(bank.current_balance || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 })}
+                        {bank.current_balance.toLocaleString("es-MX", { minimumFractionDigits: 2 })}
                       </span>
                     </div>
                     <div className="flex justify-between">
