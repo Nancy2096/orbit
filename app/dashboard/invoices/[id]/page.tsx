@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation"
 import Link from "next/link"
 import { toast } from "sonner"
 import { createClient } from "@/lib/supabase/client"
+import { usePermissions } from "@/components/dashboard/permissions-provider"
 import { FinanceHistory, refreshFinanceHistory } from "@/components/finance/finance-history"
 import { parseLocalDate } from "@/lib/utils"
 import { getDocumentPalette } from "@/lib/document-colors"
@@ -187,6 +188,9 @@ export default function InvoiceDetailPage() {
   const router = useRouter()
   const id = params.id as string
   const supabase = createClient()
+  const { roleName } = usePermissions()
+  // La base (trigger payments_00_delete_guard) rechaza el borrado para los demás roles.
+  const canDeletePayments = roleName === "superadmin" || roleName === "finanzas"
 
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [items, setItems] = useState<InvoiceItem[]>([])
@@ -286,7 +290,7 @@ export default function InvoiceDetailPage() {
 
   // La base cancela/marca la comisión, recalcula la factura y deja el registro en el historial.
   const handleDeletePayment = async () => {
-    if (!paymentToDelete) return
+    if (!paymentToDelete || !canDeletePayments) return
     setDeletingPayment(true)
     const isLastPayment = payments.length === 1
     const { error } = await supabase.from("payments").delete().eq("id", paymentToDelete.id)
@@ -820,9 +824,11 @@ export default function InvoiceDetailPage() {
                       <TableHead>Método</TableHead>
                       <TableHead>Referencia</TableHead>
                       <TableHead className="text-right">Monto</TableHead>
-                      <TableHead className="w-12">
-                        <span className="sr-only">Acciones</span>
-                      </TableHead>
+                      {canDeletePayments && (
+                        <TableHead className="w-12">
+                          <span className="sr-only">Acciones</span>
+                        </TableHead>
+                      )}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -835,17 +841,19 @@ export default function InvoiceDetailPage() {
                         <TableCell className="text-right font-medium text-green-600">
                           {formatCurrency(payment.amount)}
                         </TableCell>
-                        <TableCell>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                            onClick={() => openDeletePayment(payment)}
-                            aria-label={`Borrar abono ${payment.payment_number}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </TableCell>
+                        {canDeletePayments && (
+                          <TableCell>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                              onClick={() => openDeletePayment(payment)}
+                              aria-label={`Borrar abono ${payment.payment_number}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>
