@@ -223,3 +223,7 @@ begin
       'reference', NEW.reference_number, 'is_historical', NEW.is_historical), finance_history_actor());
   return NEW;
 end $function$;
+
+-- Las funciones reemplazadas solo corren como disparadores; nadie las llama directo.
+revoke all on function public.trg_payment_commissions() from public, anon, authenticated;
+revoke all on function public.log_finance_payment() from public, anon, authenticated;

@@ -14,6 +14,8 @@ const NEW_FUNCTIONS = [
   "public.enforce_payment_historical()",
   "public.payments_historical_delete_guard()",
   "public.commissions_block_historical_payment()",
+  "public.trg_payment_commissions()",
+  "public.log_finance_payment()",
 ]
 
 const client = new pg.Client({
