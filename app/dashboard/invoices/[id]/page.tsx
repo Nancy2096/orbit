@@ -43,6 +43,16 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -62,7 +72,8 @@ import {
   CheckCircle,
   AlertCircle,
   Printer,
-  Eye
+  Eye,
+  Trash2
 } from "lucide-react"
 
 interface InvoiceItem {
@@ -86,6 +97,14 @@ interface Payment {
   payment_method: string
   reference_number: string | null
   status: string
+  bank_account_id: string | null
+}
+
+interface PaymentCommission {
+  id: string
+  status: string
+  commission_amount: number
+  auto_generated: boolean
 }
 
 interface AgencyBranding {
@@ -178,6 +197,9 @@ export default function InvoiceDetailPage() {
   const [showStatusDialog, setShowStatusDialog] = useState(false)
   const [showPrintPreview, setShowPrintPreview] = useState(false)
   const [bankAccounts, setBankAccounts] = useState<{ id: string; bank_name: string; account_number: string }[]>([])
+  const [paymentToDelete, setPaymentToDelete] = useState<Payment | null>(null)
+  const [deleteCommissions, setDeleteCommissions] = useState<PaymentCommission[] | null>(null)
+  const [deletingPayment, setDeletingPayment] = useState(false)
 
   const [newPayment, setNewPayment] = useState({
     payment_date: new Date().toISOString().split("T")[0],
@@ -250,6 +272,47 @@ export default function InvoiceDetailPage() {
       .eq("invoice_id", id)
       .order("payment_date", { ascending: false })
     if (data) setPayments(data)
+  }
+
+  const openDeletePayment = async (payment: Payment) => {
+    setPaymentToDelete(payment)
+    setDeleteCommissions(null)
+    const { data } = await supabase
+      .from("commissions")
+      .select("id, status, commission_amount, auto_generated")
+      .eq("payment_id", payment.id)
+    setDeleteCommissions(data || [])
+  }
+
+  // La base cancela/marca la comisión, recalcula la factura y deja el registro en el historial.
+  const handleDeletePayment = async () => {
+    if (!paymentToDelete) return
+    setDeletingPayment(true)
+    const isLastPayment = payments.length === 1
+    const { error } = await supabase.from("payments").delete().eq("id", paymentToDelete.id)
+    if (error) {
+      setDeletingPayment(false)
+      toast.error("No se pudo borrar el abono: " + error.message)
+      return
+    }
+    if (isLastPayment) {
+      await supabase
+        .from("invoices")
+        .update({
+          payment_date: null,
+          payment_reference: null,
+          payment_notes: null,
+          payment_receipt_url: null,
+          payment_method: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+    }
+    setDeletingPayment(false)
+    setPaymentToDelete(null)
+    toast.success(`Abono ${paymentToDelete.payment_number} borrado`)
+    fetchInvoice()
+    fetchPayments()
   }
 
   const saveBankAccount = async (bankAccountId: string) => {
@@ -757,6 +820,9 @@ export default function InvoiceDetailPage() {
                       <TableHead>Método</TableHead>
                       <TableHead>Referencia</TableHead>
                       <TableHead className="text-right">Monto</TableHead>
+                      <TableHead className="w-12">
+                        <span className="sr-only">Acciones</span>
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -769,6 +835,17 @@ export default function InvoiceDetailPage() {
                         <TableCell className="text-right font-medium text-green-600">
                           {formatCurrency(payment.amount)}
                         </TableCell>
+                        <TableCell>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                            onClick={() => openDeletePayment(payment)}
+                            aria-label={`Borrar abono ${payment.payment_number}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -776,18 +853,82 @@ export default function InvoiceDetailPage() {
                     <TableRow>
                       <TableCell colSpan={4}>Total abonado</TableCell>
                       <TableCell className="text-right font-medium">{formatCurrency(paymentsTotal)}</TableCell>
+                      <TableCell />
                     </TableRow>
                     <TableRow>
                       <TableCell colSpan={4}>Saldo pendiente</TableCell>
                       <TableCell className={`text-right font-semibold ${Number(invoice.balance_due) > 0 ? "text-amber-600" : "text-green-600"}`}>
                         {formatCurrency(invoice.balance_due)}
                       </TableCell>
+                      <TableCell />
                     </TableRow>
                   </TableFooter>
                 </Table>
               </CardContent>
             </Card>
           )}
+
+          <AlertDialog
+            open={!!paymentToDelete}
+            onOpenChange={(open) => {
+              if (!open && !deletingPayment) setPaymentToDelete(null)
+            }}
+          >
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>¿Borrar el abono {paymentToDelete?.payment_number}?</AlertDialogTitle>
+                <AlertDialogDescription asChild>
+                  <div className="flex flex-col gap-3 text-sm text-muted-foreground">
+                    {paymentToDelete && (
+                      <ul className="flex list-disc flex-col gap-1 pl-5">
+                        <li>
+                          Se quitará el ingreso de {formatCurrency(paymentToDelete.amount)}
+                          {(() => {
+                            const bank = bankAccounts.find((a) => a.id === paymentToDelete.bank_account_id)
+                            return bank ? ` de ${bank.bank_name} ${bank.account_number ? `****${bank.account_number.slice(-4)}` : ""}` : " de su cuenta bancaria"
+                          })()}
+                          .
+                        </li>
+                        <li>
+                          El saldo de la factura subirá a {formatCurrency(Number(invoice.balance_due) + Number(paymentToDelete.amount))}.
+                        </li>
+                        <li>
+                          {deleteCommissions === null
+                            ? "Revisando comisiones..."
+                            : deleteCommissions.length === 0
+                              ? "Este abono no generó comisiones."
+                              : deleteCommissions
+                                  .map((c) =>
+                                    c.status === "paid"
+                                      ? `La comisión de ${formatCurrency(c.commission_amount)} ya se pagó: no se revierte sola, quedará marcada como pendiente de ajuste por -${formatCurrency(c.commission_amount)}.`
+                                      : c.auto_generated && (c.status === "pending" || c.status === "approved")
+                                        ? `Se cancelará la comisión de ${formatCurrency(c.commission_amount)}.`
+                                        : `La comisión de ${formatCurrency(c.commission_amount)} se conserva, ligada al folio ${paymentToDelete.payment_number}.`,
+                                  )
+                                  .join(" ")}
+                        </li>
+                        <li>El borrado quedará en el historial de la factura.</li>
+                      </ul>
+                    )}
+                  </div>
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={deletingPayment}>Cancelar</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={(e) => {
+                    e.preventDefault()
+                    handleDeletePayment()
+                  }}
+                  disabled={deletingPayment || deleteCommissions === null}
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                >
+                  {deletingPayment ? <Spinner className="mr-2 h-4 w-4" /> : <Trash2 className="mr-2 h-4 w-4" />}
+                  Borrar abono
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </div>
 
         {/* Sidebar */}

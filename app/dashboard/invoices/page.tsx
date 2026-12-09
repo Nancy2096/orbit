@@ -105,6 +105,13 @@ const statusConfig: Record<string, { label: string; variant: "default" | "second
   draft: { label: "Borrador", variant: "outline", icon: FileText },
 }
 
+const HAS_PAYMENTS_MESSAGE = "Esta factura tiene abonos; para deshacer un pago, bórralo desde el detalle"
+
+// Con abonos, solo se permite completar el cobro ("paid" registra el saldo restante).
+function isStatusChangeBlocked(invoice: Pick<Invoice, "status" | "paid_amount">, nextStatus: string) {
+  return Number(invoice.paid_amount) > 0 && nextStatus !== invoice.status && nextStatus !== "paid"
+}
+
 export default function InvoicesPage() {
   const router = useRouter()
   const [invoices, setInvoices] = useState<Invoice[]>([])
@@ -257,13 +264,10 @@ if (agencyId) {
   }
 
   const handleConfirmStatusChange = async () => {
-    console.log("[v0] handleConfirmStatusChange called")
-    console.log("[v0] statusInvoice:", statusInvoice?.id)
-    console.log("[v0] newStatus:", newStatus)
-    console.log("[v0] statusPaymentData:", statusPaymentData)
-    
-    if (!statusInvoice || !newStatus) {
-      console.log("[v0] Missing statusInvoice or newStatus, returning")
+    if (!statusInvoice || !newStatus) return
+
+    if (isStatusChangeBlocked(statusInvoice, newStatus)) {
+      toast.error(HAS_PAYMENTS_MESSAGE)
       return
     }
 
@@ -319,14 +323,6 @@ if (agencyId) {
       return
     }
 
-    // Si se regresa de "pagado" a otro estado, borra sus abonos (devuelve el dinero al banco).
-    if (newStatus !== "paid" && statusInvoice.status === "paid") {
-      const { error: reverseError } = await reverseInvoicePayment(statusInvoice.id)
-      if (reverseError) {
-        toast.error("El estado se actualizó, pero no se pudo revertir el pago del banco: " + reverseError.message)
-      }
-    }
-
     toast.success(newStatus === "paid" ? "Pago registrado exitosamente" : "Estado actualizado correctamente")
 
     setStatusModalOpen(false)
@@ -335,6 +331,10 @@ if (agencyId) {
 
   const handleStatusChange = async (invoiceId: string, status: string) => {
     const invoice = invoices.find((inv) => inv.id === invoiceId)
+    if (invoice && isStatusChangeBlocked(invoice, status)) {
+      toast.error(HAS_PAYMENTS_MESSAGE)
+      return
+    }
 
     const { error } = await supabase
       .from("invoices")
@@ -344,14 +344,6 @@ if (agencyId) {
     if (error) {
       toast.error("Error al cambiar el estado: " + error.message)
       return
-    }
-
-    // Si estaba pagada y se cambia a otro estado, revierte el pago del banco y el saldo.
-    if (invoice && invoice.status === "paid" && status !== "paid") {
-      const { error: reverseError } = await reverseInvoicePayment(invoiceId, invoice.total_amount)
-      if (reverseError) {
-        toast.error("El estado se actualizó, pero no se pudo revertir el pago del banco: " + reverseError.message)
-      }
     }
 
     toast.success("Estado actualizado")
@@ -388,12 +380,17 @@ if (agencyId) {
 
   // Cambia el estado de todas las facturas seleccionadas a la vez.
   const handleBulkStatus = async (status: string) => {
-    const ids = Array.from(selectedIds)
+    const selected = invoices.filter((inv) => selectedIds.has(inv.id))
+    const blocked = selected.filter((inv) => isStatusChangeBlocked(inv, status))
+    const ids = selected.filter((inv) => !blocked.includes(inv)).map((inv) => inv.id)
+
+    if (blocked.length > 0) {
+      toast.error(
+        `${blocked.map((inv) => inv.invoice_number).join(", ")}: ${HAS_PAYMENTS_MESSAGE}`,
+      )
+    }
     if (ids.length === 0) return
     setBulkProcessing(true)
-    // Facturas que estaban pagadas y ahora cambian a otro estado: hay que revertir su pago.
-    const toReverse =
-      status !== "paid" ? invoices.filter((inv) => ids.includes(inv.id) && inv.status === "paid") : []
 
     const { error } = await supabase
       .from("invoices")
@@ -405,13 +402,6 @@ if (agencyId) {
       return
     }
 
-    // Revierte el pago del banco y el saldo de las que dejaron de estar pagadas.
-    for (const inv of toReverse) {
-      const { error: reverseError } = await reverseInvoicePayment(inv.id, inv.total_amount)
-      if (reverseError) {
-        toast.error(`No se pudo revertir el pago de ${inv.invoice_number}: ${reverseError.message}`)
-      }
-    }
     setBulkProcessing(false)
     toast.success(`${ids.length} ${ids.length === 1 ? "factura actualizada" : "facturas actualizadas"}`)
     setSelectedIds(new Set())
@@ -474,27 +464,6 @@ if (agencyId) {
       status: "completed",
       notes: data.notes || null,
     })
-  }
-
-  // Revierte el cobro de una factura al regresarla a un estado distinto de "pagado".
-  // Elimina los pagos asociados (la tabla `payments` es la fuente de verdad de
-  // Bancos, por lo que esto devuelve el dinero al banco) y restablece los campos de
-  // pago de la factura, dejando el saldo igual al total (queda "por cobrar").
-  const reverseInvoicePayment = async (invoiceId: string) => {
-    const { error: deleteError } = await supabase.from("payments").delete().eq("invoice_id", invoiceId)
-    if (deleteError) return { error: deleteError }
-    return await supabase
-      .from("invoices")
-      .update({
-        payment_date: null,
-        payment_reference: null,
-        payment_notes: null,
-        payment_receipt_url: null,
-        payment_method: null,
-        bank_account_id: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", invoiceId)
   }
 
   const handlePaymentSubmit = async () => {
@@ -1890,6 +1859,13 @@ if (agencyId) {
               </Select>
             </div>
 
+            {statusInvoice && isStatusChangeBlocked(statusInvoice, newStatus) && (
+              <div role="alert" className="flex gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+                <p>{HAS_PAYMENTS_MESSAGE}</p>
+              </div>
+            )}
+
             {statusInvoice && newStatus !== statusInvoice.status && (
               <div className="p-3 bg-muted rounded-lg text-sm">
                 <p className="text-muted-foreground">
@@ -1988,7 +1964,11 @@ if (agencyId) {
             </Button>
             <Button 
               onClick={handleConfirmStatusChange} 
-              disabled={!newStatus || (newStatus === "paid" && (!statusPaymentData.bank_account_id || !statusPaymentData.payment_reference))}
+              disabled={
+                !newStatus ||
+                (!!statusInvoice && isStatusChangeBlocked(statusInvoice, newStatus)) ||
+                (newStatus === "paid" && (!statusPaymentData.bank_account_id || !statusPaymentData.payment_reference))
+              }
             >
               <RefreshCw className="mr-2 h-4 w-4" />
               Cambiar Estado
