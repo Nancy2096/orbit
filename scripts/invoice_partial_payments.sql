@@ -121,7 +121,9 @@ begin
 end;
 $$;
 
-revoke execute on function public.invoice_recalc_payment_totals(uuid) from public, anon;
+-- En esta base las funciones nuevas de public dan EXECUTE a authenticated por omisión;
+-- los triggers no lo necesitan (el permiso solo se revisa al crear el trigger).
+revoke execute on function public.invoice_recalc_payment_totals(uuid) from public, anon, authenticated;
 revoke execute on function public.trg_payment_validate_balance() from public, anon, authenticated;
 revoke execute on function public.trg_payment_recalc_invoice() from public, anon, authenticated;
 

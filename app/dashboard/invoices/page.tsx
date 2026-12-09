@@ -290,42 +290,38 @@ if (agencyId) {
       updateData.payment_reference = statusPaymentData.payment_reference
       updateData.payment_method = statusPaymentData.payment_method
       updateData.bank_account_id = statusPaymentData.bank_account_id
-      updateData.paid_amount = statusInvoice.total_amount
-      updateData.balance_due = 0
     }
 
-    console.log("[v0] Updating invoice with data:", updateData)
-
-    const { data, error } = await supabase
-      .from("invoices")
-      .update(updateData)
-      .eq("id", statusInvoice.id)
-      .select()
-
-    console.log("[v0] Update result - data:", data, "error:", error)
-
-    if (error) {
-      toast.error("Error al cambiar el estado: " + error.message)
-      return
-    }
-
-    // Aplica el pago al banco seleccionado (solo al pasar a pagado desde otro estado, evita duplicados)
-    if (newStatus === "paid" && statusInvoice.status !== "paid") {
+    // Primero el abono por el saldo pendiente; la base recalcula pagado, saldo y estado.
+    const outstanding = Number(statusInvoice.balance_due ?? statusInvoice.total_amount)
+    if (newStatus === "paid" && statusInvoice.status !== "paid" && outstanding > 0) {
       const { error: paymentError } = await createPaymentRecord(statusInvoice, {
-        amount: statusInvoice.total_amount,
+        amount: outstanding,
         bank_account_id: statusPaymentData.bank_account_id,
         payment_method: statusPaymentData.payment_method,
         payment_date: statusPaymentData.payment_date,
         reference_number: statusPaymentData.payment_reference,
       })
       if (paymentError) {
-        toast.error("El estado se actualizó, pero no se pudo aplicar al banco: " + paymentError.message)
+        toast.error("No se pudo registrar el pago: " + paymentError.message)
+        return
       }
     }
 
-    // Si se regresa de "pagado" a otro estado, revierte el pago del banco y el saldo.
+    const { error } = await supabase
+      .from("invoices")
+      .update(updateData)
+      .eq("id", statusInvoice.id)
+
+    if (error) {
+      toast.error("Error al cambiar el estado: " + error.message)
+      fetchInvoices()
+      return
+    }
+
+    // Si se regresa de "pagado" a otro estado, borra sus abonos (devuelve el dinero al banco).
     if (newStatus !== "paid" && statusInvoice.status === "paid") {
-      const { error: reverseError } = await reverseInvoicePayment(statusInvoice.id, statusInvoice.total_amount)
+      const { error: reverseError } = await reverseInvoicePayment(statusInvoice.id)
       if (reverseError) {
         toast.error("El estado se actualizó, pero no se pudo revertir el pago del banco: " + reverseError.message)
       }
@@ -484,13 +480,12 @@ if (agencyId) {
   // Elimina los pagos asociados (la tabla `payments` es la fuente de verdad de
   // Bancos, por lo que esto devuelve el dinero al banco) y restablece los campos de
   // pago de la factura, dejando el saldo igual al total (queda "por cobrar").
-  const reverseInvoicePayment = async (invoiceId: string, totalAmount: number) => {
-    await supabase.from("payments").delete().eq("invoice_id", invoiceId)
+  const reverseInvoicePayment = async (invoiceId: string) => {
+    const { error: deleteError } = await supabase.from("payments").delete().eq("invoice_id", invoiceId)
+    if (deleteError) return { error: deleteError }
     return await supabase
       .from("invoices")
       .update({
-        paid_amount: 0,
-        balance_due: totalAmount,
         payment_date: null,
         payment_reference: null,
         payment_notes: null,
@@ -553,12 +548,28 @@ if (agencyId) {
       updateData.payment_reference = paymentData.payment_reference
       updateData.payment_notes = paymentData.payment_notes || null
       updateData.payment_date = paymentData.payment_date
-      updateData.paid_amount = selectedInvoice.total_amount
-      updateData.balance_due = 0
       updateData.bank_account_id = paymentData.bank_account_id
       updateData.payment_method = paymentData.payment_method
       if (receiptUrl) {
         updateData.payment_receipt_url = receiptUrl
+      }
+    }
+
+    // Primero el abono por el saldo pendiente; la base recalcula pagado, saldo y estado.
+    const outstanding = Number(selectedInvoice.balance_due ?? selectedInvoice.total_amount)
+    if (paymentData.status === "paid" && selectedInvoice.status !== "paid" && outstanding > 0) {
+      const { error: paymentError } = await createPaymentRecord(selectedInvoice, {
+        amount: outstanding,
+        bank_account_id: paymentData.bank_account_id,
+        payment_method: paymentData.payment_method,
+        payment_date: paymentData.payment_date,
+        reference_number: paymentData.payment_reference,
+        notes: paymentData.payment_notes,
+      })
+      if (paymentError) {
+        toast.error("No se pudo registrar el pago: " + paymentError.message)
+        setUploading(false)
+        return
       }
     }
 
@@ -570,22 +581,8 @@ if (agencyId) {
     if (error) {
       toast.error("Error al registrar el pago")
       setUploading(false)
+      fetchInvoices()
       return
-    }
-
-    // Aplica el pago al banco seleccionado (solo si la factura no estaba ya pagada, evita duplicados)
-    if (paymentData.status === "paid" && selectedInvoice.status !== "paid") {
-      const { error: paymentError } = await createPaymentRecord(selectedInvoice, {
-        amount: selectedInvoice.total_amount,
-        bank_account_id: paymentData.bank_account_id,
-        payment_method: paymentData.payment_method,
-        payment_date: paymentData.payment_date,
-        reference_number: paymentData.payment_reference,
-        notes: paymentData.payment_notes,
-      })
-      if (paymentError) {
-        toast.error("El pago se guardó, pero no se pudo aplicar al banco: " + paymentError.message)
-      }
     }
 
     setUploading(false)

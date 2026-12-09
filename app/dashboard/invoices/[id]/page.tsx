@@ -17,6 +17,7 @@ import {
   TableBody,
   TableCell,
   TableHead,
+  TableFooter,
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
@@ -286,10 +287,38 @@ export default function InvoiceDetailPage() {
     const willRegisterPayment =
       newStatus === "paid" && invoice?.status !== "paid" && outstanding > 0
 
-    if (willRegisterPayment) {
-      updateData.paid_amount = invoice!.total_amount
-      updateData.balance_due = 0
-      updateData.payment_date = newPayment.payment_date
+    // El abono por el saldo se guarda primero; la base recalcula pagado, saldo y estado.
+    if (willRegisterPayment && invoice) {
+      if (!bankForPayment) {
+        toast.error("Selecciona la cuenta bancaria donde se recibió el pago")
+        setActionLoading(false)
+        return
+      }
+      const paymentNumber = await generatePaymentNumber()
+      if (!paymentNumber) {
+        setActionLoading(false)
+        return
+      }
+      const { error: paymentError } = await supabase.from("payments").insert({
+        agency_id: invoice.agency?.id,
+        invoice_id: invoice.id,
+        client_id: invoice.client?.id,
+        payment_number: paymentNumber,
+        payment_date: newPayment.payment_date,
+        amount: outstanding,
+        currency_id: invoice.currency?.id,
+        exchange_rate: invoice.exchange_rate,
+        payment_method: newPayment.payment_method,
+        reference_number: newPayment.reference_number || null,
+        bank_account_id: bankForPayment,
+        status: "completed",
+        notes: newPayment.notes || null,
+      })
+      if (paymentError) {
+        toast.error("No se pudo registrar el pago: " + paymentError.message)
+        setActionLoading(false)
+        return
+      }
     }
 
     const { error } = await supabase
@@ -299,51 +328,10 @@ export default function InvoiceDetailPage() {
 
     if (error) {
       toast.error("Error al actualizar el estado: " + error.message)
-      setActionLoading(false)
-      setShowStatusDialog(false)
-      return
+    } else {
+      toast.success(willRegisterPayment ? "Pago registrado y factura pagada" : "Estado actualizado correctamente")
     }
-
-    // Crea el registro de pago para que se refleje en el saldo del banco
-    if (willRegisterPayment && invoice) {
-      if (!bankForPayment) {
-        toast.warning("Factura marcada como pagada, pero sin banco seleccionado no se refleja en Bancos.")
-      } else {
-        const paymentNumber = await generatePaymentNumber()
-        const { error: paymentError } = paymentNumber
-          ? await supabase.from("payments").insert({
-          agency_id: invoice.agency?.id,
-          invoice_id: invoice.id,
-          client_id: invoice.client?.id,
-          payment_number: paymentNumber,
-          payment_date: newPayment.payment_date,
-          amount: outstanding,
-          currency_id: invoice.currency?.id,
-          exchange_rate: invoice.exchange_rate,
-          payment_method: newPayment.payment_method,
-          reference_number: newPayment.reference_number || null,
-          bank_account_id: bankForPayment,
-          status: "completed",
-          notes: newPayment.notes || null,
-        })
-          : { error: { message: "sin folio" } }
-        if (paymentError) {
-          toast.error("El estado se actualizó, pero no se pudo aplicar al banco: " + paymentError.message)
-        }
-      }
-    }
-
-    toast.success("Estado actualizado correctamente")
-    setInvoice(prev =>
-      prev
-        ? {
-            ...prev,
-            status: newStatus,
-            bank_account_id: bankForPayment || prev.bank_account_id,
-            ...(willRegisterPayment ? { paid_amount: prev.total_amount, balance_due: 0 } : {}),
-          }
-        : null
-    )
+    fetchInvoice()
     if (willRegisterPayment) fetchPayments()
     setActionLoading(false)
     setShowStatusDialog(false)
@@ -365,6 +353,11 @@ export default function InvoiceDetailPage() {
 
   const registerPayment = async () => {
     if (!invoice || newPayment.amount <= 0) return
+    const balance = Number(invoice.balance_due ?? invoice.total_amount)
+    if (newPayment.amount > balance + 0.005) {
+      toast.error(`El abono no puede exceder el saldo pendiente (${formatCurrency(balance)})`)
+      return
+    }
     setActionLoading(true)
 
     const paymentNumber = await generatePaymentNumber()
@@ -391,32 +384,13 @@ export default function InvoiceDetailPage() {
       })
 
     if (paymentError) {
-      console.error("Error registering payment:", paymentError)
+      toast.error("No se pudo registrar el pago: " + paymentError.message)
       setActionLoading(false)
       return
     }
 
-    // Update invoice amounts
-    const newPaidAmount = Number(invoice.paid_amount) + newPayment.amount
-    const newBalanceDue = Number(invoice.total_amount) - newPaidAmount
-    let newStatus = invoice.status
-
-    if (newBalanceDue <= 0) {
-      newStatus = "paid"
-    } else if (newPaidAmount > 0) {
-      newStatus = "partial"
-    }
-
-    await supabase
-      .from("invoices")
-      .update({
-        paid_amount: newPaidAmount,
-        balance_due: Math.max(0, newBalanceDue),
-        status: newStatus,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", id)
-
+    // La base recalcula pagado, saldo y estado de la factura con sus abonos.
+    toast.success("Pago registrado")
     setShowPaymentDialog(false)
     setNewPayment({
       payment_date: new Date().toISOString().split("T")[0],
@@ -451,6 +425,9 @@ export default function InvoiceDetailPage() {
   }
 
   const status = statusConfig[invoice.status] || statusConfig.draft
+  const canRegisterPayment =
+    ["pending", "sent", "partial", "overdue"].includes(invoice.status) && Number(invoice.balance_due) > 0
+  const paymentsTotal = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
   const StatusIcon = status.icon
 
   const formatCurrency = (amount: number) => {
@@ -529,7 +506,7 @@ export default function InvoiceDetailPage() {
               Marcar como Enviada
             </Button>
           )}
-          {["sent", "partial", "overdue"].includes(invoice.status) && (
+          {canRegisterPayment && (
             <Button onClick={() => {
               setNewPayment(prev => ({ ...prev, amount: Number(invoice.balance_due) }))
               setShowPaymentDialog(true)
@@ -795,6 +772,18 @@ export default function InvoiceDetailPage() {
                       </TableRow>
                     ))}
                   </TableBody>
+                  <TableFooter>
+                    <TableRow>
+                      <TableCell colSpan={4}>Total abonado</TableCell>
+                      <TableCell className="text-right font-medium">{formatCurrency(paymentsTotal)}</TableCell>
+                    </TableRow>
+                    <TableRow>
+                      <TableCell colSpan={4}>Saldo pendiente</TableCell>
+                      <TableCell className={`text-right font-semibold ${Number(invoice.balance_due) > 0 ? "text-amber-600" : "text-green-600"}`}>
+                        {formatCurrency(invoice.balance_due)}
+                      </TableCell>
+                    </TableRow>
+                  </TableFooter>
                 </Table>
               </CardContent>
             </Card>
@@ -909,7 +898,7 @@ export default function InvoiceDetailPage() {
                 <Eye className="mr-2 h-4 w-4" />
                 Ver Factura
               </Button>
-              {["sent", "partial", "overdue"].includes(invoice.status) && (
+              {canRegisterPayment && (
                 <Button 
                   variant="outline"
                   className="w-full" 
@@ -965,6 +954,8 @@ export default function InvoiceDetailPage() {
                 <Input
                   type="number"
                   step="0.01"
+                  min="0.01"
+                  max={Number(invoice.balance_due)}
                   value={newPayment.amount}
                   onChange={(e) => setNewPayment({ ...newPayment, amount: Number(e.target.value) })}
                 />
