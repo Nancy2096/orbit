@@ -682,17 +682,10 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
   // Reserva atómica del siguiente folio consecutivo para la agencia.
   // El folio se incrementa de forma permanente: aunque la factura se cancele,
   // ese folio no se reutiliza.
-  const reserveInvoiceNumber = async () => {
-    if (isHistorical) {
-      const { data, error } = await supabase.rpc("next_historical_folio", {
-        p_agency_id: formData.agency_id,
-        p_date: formData.issue_date,
-      })
-      if (error || !data) {
-        throw new Error(error?.message || "No se pudo reservar el folio histórico")
-      }
-      return data as string
-    }
+  // Las facturas históricas reciben su folio HIS en la base al guardarse (trigger),
+  // para que un guardado fallido no gaste folio.
+  const reserveInvoiceNumber = async (): Promise<string | null> => {
+    if (isHistorical) return null
     const { data, error } = await supabase.rpc("next_invoice_folio", {
       p_agency_id: formData.agency_id,
     })
@@ -723,7 +716,7 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
 
     // Siempre reservamos el folio de forma atómica al guardar para garantizar
     // que sea consecutivo y único, incluso si otro usuario factura al mismo tiempo.
-    let invoiceNumber: string
+    let invoiceNumber: string | null
     try {
       invoiceNumber = await reserveInvoiceNumber()
     } catch (err) {
