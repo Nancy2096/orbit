@@ -25,6 +25,7 @@ const USD_AMOUNT = 452.98
 const RATE = 19.1
 const NET_MXN = 8652
 const NEW_DATE = "2026-11-03"
+const NEW_REFERENCE = "Orden de Pago _UKubSwLlW3-01"
 const BACKUP_DIR = "/vercel/share/backups"
 const BACKUP_TABLE = "fix_backup.maria_jose_banregio_usd"
 
@@ -37,15 +38,33 @@ const q = async (sql, params = []) => (await client.query(sql, params)).rows
 const balances = () =>
   q(
     `select ba.bank_name, cu.code currency,
-            count(bm.id)::int movimientos,
-            coalesce(sum(case when bm.movement_type = 'entrada' then bm.amount else -bm.amount end), 0)::numeric(14,2) neto
+            (select count(*)::int from bank_movements bm where bm.bank_account_id = ba.id) movimientos,
+            v.balance::numeric(14,2) saldo_a4r,
+            (select sum(v2.balance)::numeric(14,2)
+               from bank_account_balances v2 join bank_accounts b2 on b2.id = v2.bank_account_id
+              where b2.account_number = ba.account_number and b2.currency_id = ba.currency_id) saldo_todas_las_agencias
        from bank_accounts ba
        join currencies cu on cu.id = ba.currency_id
-       left join bank_movements bm on bm.bank_account_id = ba.id
+       join bank_account_balances v on v.bank_account_id = ba.id
       where ba.id in ($1, $2)
-      group by ba.bank_name, cu.code
       order by ba.bank_name`,
     [PESOS_ACCOUNT, USD_ACCOUNT],
+  )
+
+const payrollCheck = () =>
+  q(
+    `select pp.total_net::numeric(14,2) total_neto_nomina,
+            (select sum((it->>'net_pay')::numeric)::numeric(14,2)
+               from bank_movements bm, jsonb_array_elements(bm.breakdown->'items') it
+              where bm.source_type = 'payroll_period' and bm.source_id = pp.id) suma_desglose_neto,
+            (select sum((it->>'net_pay')::numeric)::numeric(14,2)
+               from bank_movements bm, jsonb_array_elements(bm.breakdown->'items') it
+              where bm.source_type = 'payroll_period' and bm.source_id = pp.id and it->>'staff_id' = $2) neto_maria_jose,
+            (select count(*)::int
+               from bank_movements bm, jsonb_array_elements(bm.breakdown->'items') it
+              where bm.source_type = 'payroll_period' and bm.source_id = pp.id and it->>'staff_id' = $2) veces_maria_jose
+       from payroll_periods pp where pp.id = $1`,
+    [PERIOD_ID, STAFF_ID],
   )
 
 const periodSums = () =>
@@ -115,9 +134,9 @@ const applyChange = async (mov) => {
   }
   await q(
     `update bank_movements
-        set bank_account_id = $2, amount = $3, movement_date = $4, description = $5, breakdown = $6
+        set bank_account_id = $2, amount = $3, movement_date = $4, description = $5, breakdown = $6, reference = $7
       where id = $1`,
-    [MOVEMENT_ID, USD_ACCOUNT, USD_AMOUNT, NEW_DATE, "Pago de nómina 2nda Quincena Octubre 2026 · BANREGIO USD", breakdown],
+    [MOVEMENT_ID, USD_ACCOUNT, USD_AMOUNT, NEW_DATE, "Pago de nómina 2nda Quincena Octubre 2026 · BANREGIO USD", breakdown, NEW_REFERENCE],
   )
   return movement()
 }
@@ -126,6 +145,7 @@ const summarize = (m) => ({
   banco: m.bank_account_id === USD_ACCOUNT ? "BANREGIO USD" : m.bank_account_id === PESOS_ACCOUNT ? "BANREGIO pesos" : m.bank_account_id,
   monto: m.amount,
   fecha: m.movement_date.toISOString().slice(0, 10),
+  referencia: m.reference,
   descripcion: m.description,
   desglose: JSON.stringify(m.breakdown.items),
 })
@@ -144,8 +164,8 @@ try {
     await client.query("begin")
     const current = await movement()
     await q(
-      `update bank_movements set bank_account_id = $2, amount = $3, movement_date = $4, description = $5, breakdown = $6 where id = $1`,
-      [MOVEMENT_ID, before.bank_account_id, before.amount, before.movement_date.slice(0, 10), before.description, before.breakdown],
+      `update bank_movements set bank_account_id = $2, amount = $3, movement_date = $4, description = $5, breakdown = $6, reference = $7 where id = $1`,
+      [MOVEMENT_ID, before.bank_account_id, before.amount, before.movement_date.slice(0, 10), before.description, before.breakdown, before.reference],
     )
     await q(`update ${BACKUP_TABLE} set reverted_by = $1, reverted_at = now() where reverted_at is null`, [user.id])
     await audit(user, current, "update", current, before)
@@ -174,6 +194,16 @@ try {
     show("Saldos DESPUÉS", balancesAfter)
     show("Nómina 2nda Quincena Octubre por banco ANTES", periodBefore)
     show("Nómina 2nda Quincena Octubre por banco DESPUÉS", periodAfter)
+
+    const [check] = await payrollCheck()
+    show("Cuadre del desglose de nómina (DESPUÉS)", [check])
+    if (
+      Number(check.suma_desglose_neto) !== Number(check.total_neto_nomina) ||
+      Number(check.neto_maria_jose) !== NET_MXN ||
+      check.veces_maria_jose !== 1
+    ) {
+      throw new Error("El desglose de la nómina no cuadra después del cambio; no se guardó nada")
+    }
 
     if (MODE === "preview") {
       await client.query("rollback")
