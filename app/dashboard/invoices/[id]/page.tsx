@@ -55,6 +55,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
@@ -134,6 +135,8 @@ interface Invoice {
   balance_due: number
   exchange_rate: number
   bank_account_id: string | null
+  is_historical?: boolean
+  sat_folio?: string | null
   payment_terms: number
   cfdi_use: string | null
   payment_method: string | null
@@ -561,8 +564,12 @@ export default function InvoiceDetailPage() {
                 <StatusIcon className="h-3 w-3" />
                 {status.label}
               </Badge>
+              {invoice.is_historical && <Badge variant="outline">Histórica</Badge>}
             </div>
             <p className="text-muted-foreground">{invoice.client?.company_name}</p>
+            {invoice.is_historical && invoice.sat_folio && (
+              <p className="text-sm text-muted-foreground font-mono">Folio SAT: {invoice.sat_folio}</p>
+            )}
           </div>
         </div>
 
@@ -1094,6 +1101,8 @@ export default function InvoiceDetailPage() {
                 <Label>Fecha de Pago</Label>
                 <Input
                   type="date"
+                  min={MIN_RECORD_DATE}
+                  max={MAX_RECORD_DATE}
                   value={newPayment.payment_date}
                   onChange={(e) => setNewPayment({ ...newPayment, payment_date: e.target.value })}
                 />

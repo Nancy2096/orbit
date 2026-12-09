@@ -7,6 +7,7 @@ import { Ban, CalendarCheck, ScrollText } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE } from "@/lib/date-limits"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
@@ -213,7 +214,8 @@ export function ReconciliationToolbar({
                 id="bulk-date"
                 type="date"
                 value={date}
-                max={todayInMexico()}
+                  min={MIN_RECORD_DATE}
+                  max={todayInMexico()}
                 onChange={(e) => setDate(e.target.value)}
                 className="w-44"
               />

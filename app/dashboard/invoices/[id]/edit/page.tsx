@@ -6,6 +6,7 @@ import Link from "next/link"
 import { createClient } from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import {
@@ -596,6 +597,8 @@ export default function EditInvoicePage() {
               <Label>Fecha de Emisión</Label>
               <Input
                 type="date"
+                min={MIN_RECORD_DATE}
+                max={MAX_RECORD_DATE}
                 value={formData.issue_date}
                 onChange={(e) => setFormData({ ...formData, issue_date: e.target.value })}
               />
@@ -608,6 +611,8 @@ export default function EditInvoicePage() {
                 type="date"
                 required
                 aria-required="true"
+                min={MIN_RECORD_DATE}
+                max={MAX_RECORD_DATE}
                 value={formData.due_date}
                 onChange={(e) => setFormData({ ...formData, due_date: e.target.value })}
               />

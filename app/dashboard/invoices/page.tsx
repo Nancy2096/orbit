@@ -20,6 +20,7 @@ import {
 } from "@/lib/invoice-email-rules"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import {
   Table,
   TableBody,
@@ -1670,6 +1671,8 @@ if (agencyId) {
                   <Input
                     id="payment_date"
                     type="date"
+                    min={MIN_RECORD_DATE}
+                    max={MAX_RECORD_DATE}
                     value={paymentData.payment_date}
                     onChange={(e) => setPaymentData({ ...paymentData, payment_date: e.target.value })}
                   />
@@ -1921,6 +1924,8 @@ if (agencyId) {
                   <Label>Fecha de Pago</Label>
                   <Input
                     type="date"
+                    min={MIN_RECORD_DATE}
+                    max={MAX_RECORD_DATE}
                     value={statusPaymentData.payment_date}
                     onChange={(e) => setStatusPaymentData({ ...statusPaymentData, payment_date: e.target.value })}
                   />

@@ -3,6 +3,7 @@
 import { useEffect, useId, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE } from "@/lib/date-limits"
 import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
 import {
@@ -37,6 +38,7 @@ export function PaymentDateField({ value, onChange, label = "Fecha de pago" }: P
         id={id}
         type="date"
         value={value}
+        min={MIN_RECORD_DATE}
         max={todayInMexicoCity()}
         onChange={(e) => onChange(e.target.value)}
         aria-invalid={!!error}

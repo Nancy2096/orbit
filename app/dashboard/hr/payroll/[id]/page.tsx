@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE } from "@/lib/date-limits"
 import {
   Table,
   TableBody,
@@ -3284,6 +3285,7 @@ export default function PayrollDetailPage({
                               <Input
                                 type="date"
                                 className="h-8 w-36"
+                                min={MIN_RECORD_DATE}
                                 value={pay?.actual_payment_date ?? ""}
                                 max={todayInMexico()}
                                 disabled={cancelled || savingDateStaffId === entry.staff_id}
