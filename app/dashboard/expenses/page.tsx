@@ -1777,15 +1777,19 @@ const resetExpenseForm = () => {
                             />
                           </TableCell>
                           <TableCell className="font-medium">
-                            <Link
-                              href={`/dashboard/expenses/${expense.id}`}
-                              className="text-primary underline-offset-4 hover:underline"
-                            >
-                              {expense.expense_number}
-                            </Link>
-                            {selectedAgency === "all" && expense.agency?.name && (
-                              <div className="text-xs font-normal text-muted-foreground">{expense.agency.name}</div>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Link
+                                href={`/dashboard/expenses/${expense.id}`}
+                                className="text-primary underline-offset-4 hover:underline"
+                              >
+                                {expense.expense_number}
+                              </Link>
+                              {expense.agency?.name && (
+                                <Badge variant="outline" className="px-1.5 py-0 text-[11px] font-normal">
+                                  {expense.agency.name}
+                                </Badge>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell>
                             <div className="text-sm">{formatDateTime(expense.created_at)}</div>
