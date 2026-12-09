@@ -9,11 +9,13 @@ export async function GET(request: Request) {
   const access = await requireCollectionsAccess()
   if (access instanceof NextResponse) return access
 
-  const agency = new URL(request.url).searchParams.get("agency")
+  const params = new URL(request.url).searchParams
+  const agency = params.get("agency")
   const agencyFilter = agency && agency !== "all" ? agency : null
+  const includeHistorical = params.get("historical") === "1"
 
   try {
-    const summary = await loadCollectionsSummary(access, agencyFilter)
+    const summary = await loadCollectionsSummary(access, agencyFilter, includeHistorical)
     return NextResponse.json(summary)
   } catch (error) {
     console.error("[collections] Error al cargar la cartera:", error)

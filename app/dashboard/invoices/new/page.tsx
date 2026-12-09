@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { ArrowLeft, Plus, Trash2, Calculator, Pencil, X, Check, BadgePercent } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
 
 interface Agency {
   id: string
@@ -67,6 +68,7 @@ interface Client {
   postal_code: string | null
   billing_email: string | null
   payment_terms: number | null
+  status: string | null
 }
 
 interface Account {
@@ -381,7 +383,7 @@ useEffect(() => {
       .select(`
         id, company_name, legal_name, tax_id, tax_regime, cfdi_use,
         street, exterior_number, interior_number, neighborhood,
-        city, state, country, postal_code, billing_email, payment_terms
+        city, state, country, postal_code, billing_email, payment_terms, status
       `)
       .eq("agency_id", agencyId)
       .order("company_name")
@@ -924,7 +926,16 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                       <SelectContent>
                         {clients.map((client) => (
                           <SelectItem key={client.id} value={client.id}>
-                            {client.company_name} {client.tax_id && `(${client.tax_id})`}
+                            <span className="flex items-center gap-2">
+                              <span>
+                                {client.company_name} {client.tax_id && `(${client.tax_id})`}
+                              </span>
+                              {client.status === "inactive" && (
+                                <Badge variant="outline" className="text-muted-foreground">
+                                  Inactivo
+                                </Badge>
+                              )}
+                            </span>
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -941,6 +952,9 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                   if (editingClientBilling) {
                     return (
                       <div className="rounded-lg border bg-muted/30 p-4">
+                        <p role="note" className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm leading-relaxed text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+                          Los cambios en estos datos fiscales se guardan en la ficha del cliente y se usarán en sus próximas facturas.
+                        </p>
                         <div className="flex items-center justify-between mb-4">
                           <h4 className="font-medium text-sm">Editar Datos de Facturación</h4>
                           <div className="flex gap-2">

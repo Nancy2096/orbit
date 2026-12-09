@@ -36,6 +36,8 @@ export interface CollectionRow {
   clientName: string
   accounts: string[]
   invoiceNumbers: string[]
+  historicalInvoiceNumbers: string[]
+  clientInactive: boolean
   invoiceCount: number
   pendingByCurrency: Record<string, number>
   overdueByCurrency: Record<string, number>
@@ -59,6 +61,8 @@ export interface CollectionsSummary {
   currencies: string[]
   kpis: Record<string, CurrencyKpis>
   rows: CollectionRow[]
+  includeHistorical: boolean
+  historicalOpenCount: number
 }
 
 interface InvoiceRow {
@@ -73,6 +77,7 @@ interface InvoiceRow {
   paid_amount: number | null
   balance_due: number | null
   payment_date: string | null
+  is_historical: boolean | null
   currency: { code: string } | { code: string }[] | null
   account: { account_name: string | null } | { account_name: string | null }[] | null
 }
@@ -132,6 +137,7 @@ function dsoFor(invoices: InvoiceRow[], atIso: string): number | null {
 export async function loadCollectionsSummary(
   access: CollectionsAccess,
   agencyFilter: string | null,
+  includeHistorical = false,
 ): Promise<CollectionsSummary> {
   const now = new Date()
   const today = toLocalIsoDate(now)
@@ -147,7 +153,15 @@ export async function loadCollectionsSummary(
     else scope = [agencyFilter]
   }
 
-  const empty: CollectionsSummary = { today, agencies: [], currencies: [], kpis: {}, rows: [] }
+  const empty: CollectionsSummary = {
+    today,
+    agencies: [],
+    currencies: [],
+    kpis: {},
+    rows: [],
+    includeHistorical,
+    historicalOpenCount: 0,
+  }
   if (scope && scope.length === 0) return empty
 
   const { service } = access
@@ -157,7 +171,7 @@ export async function loadCollectionsSummary(
   let invoicesQuery = service
     .from("invoices")
     .select(
-      "id, agency_id, client_id, invoice_number, status, issue_date, due_date, total_amount, paid_amount, balance_due, payment_date, currency:currencies(code), account:accounts(account_name)",
+      "id, agency_id, client_id, invoice_number, status, issue_date, due_date, total_amount, paid_amount, balance_due, payment_date, is_historical, currency:currencies(code), account:accounts(account_name)",
     )
     .neq("status", "draft")
     .neq("status", "cancelled")
@@ -175,6 +189,7 @@ export async function loadCollectionsSummary(
 
   const byCurrency = new Map<string, InvoiceRow[]>()
   for (const inv of invoices) {
+    if (inv.is_historical && !includeHistorical) continue
     const code = one(inv.currency)?.code || "MXN"
     if (!byCurrency.has(code)) byCurrency.set(code, [])
     byCurrency.get(code)!.push(inv)
@@ -215,7 +230,7 @@ export async function loadCollectionsSummary(
     const [{ data: clients }, { data: activities }, { data: promises }, { data: statuses }] = await Promise.all([
       service
         .from("clients")
-        .select("id, agency_id, company_name, billing_email, primary_contact_name, primary_contact_email, primary_contact_phone")
+        .select("id, agency_id, company_name, status, billing_email, primary_contact_name, primary_contact_email, primary_contact_phone")
         .in("id", clientIds),
       service
         .from("collection_activities")
@@ -287,6 +302,11 @@ export async function loadCollectionsSummary(
         clientName: client.company_name || "Sin nombre",
         accounts: [...accounts].sort(),
         invoiceNumbers: list.map((i) => i.invoice_number || "").filter(Boolean),
+        historicalInvoiceNumbers: list
+          .filter((i) => i.is_historical)
+          .map((i) => i.invoice_number || "")
+          .filter(Boolean),
+        clientInactive: client.status === "inactive",
         invoiceCount: list.length,
         pendingByCurrency,
         overdueByCurrency,
@@ -314,5 +334,7 @@ export async function loadCollectionsSummary(
     currencies,
     kpis,
     rows,
+    includeHistorical,
+    historicalOpenCount: openInvoices.filter((i) => i.is_historical).length,
   }
 }
