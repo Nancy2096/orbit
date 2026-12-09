@@ -148,7 +148,7 @@ begin
 
         select coalesce(jsonb_agg(x order by ord), '[]'::jsonb) into v_rest
           from jsonb_array_elements(v_items) with ordinality t(x, ord)
-         where x->>'staff_id' <> p_staff::text;
+         where (x->>'staff_id') is distinct from p_staff::text;
 
         update bank_movements
            set amount = round(v_g.amount - v_amt, 2),
