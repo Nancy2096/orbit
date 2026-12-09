@@ -13,11 +13,13 @@
 //
 // Bloqueo: BANREGIO del Excel (147,325.44) no cuadra con Orbit (149,889.36). --apply se niega
 // hasta que finanzas confirme la diferencia y se pase --banregio-confirmado.
+// Bloqueo: los bonos de Nancy y Sharon (2,455.74 c/u) ya están en la 2nda Agosto. --apply se niega
+// hasta que finanzas confirme en qué nómina se pagaron y se pase --bonos-confirmados.
 //
 // Uso:
 //   node --env-file=/vercel/share/.env.project scripts/payroll_rebuild_jul2_2026_excel.mjs
 //       Vista previa (solo lectura, por defecto).
-//   ... --apply --by=correo@dominio --banregio-confirmado
+//   ... --apply --by=correo@dominio --banregio-confirmado --bonos-confirmados
 //   ... --revert --by=correo@dominio --reason="..."
 
 import pg from "pg"
@@ -256,6 +258,8 @@ async function buildPlan(c) {
   const banregioDiff = round2(banregioOrbit - EXCEL_BANREGIO_TOTAL)
   if (cents(banregioDiff) !== 0 && !args["banregio-confirmado"])
     problems.push(`Diferencia BANREGIO de ${fmt(banregioDiff)} pendiente por confirmar con finanzas (usar --banregio-confirmado cuando se resuelva)`)
+  if (!args["bonos-confirmados"])
+    problems.push("Bonos de Nancy y Sharon (2,455.74 c/u) pendientes: ya están en la 2nda Agosto; confirmar con finanzas y pasar --bonos-confirmados")
 
   const byId = new Map(staff.map((r) => [r.row.id, r]))
   for (const l of BANREGIO_GROUPED)
