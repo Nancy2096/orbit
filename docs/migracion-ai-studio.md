@@ -465,6 +465,24 @@ Objetos nuevos que deben existir en Cloud SQL (todo es PostgreSQL estándar, sin
 - **Corrección de fecha por colaborador (`scripts/payroll_staff_date_correction.sql`):** funciones `payroll_check_date_correction`, `payroll_correct_staff_date`, `payroll_revert_staff_date` y la versión nueva de `payroll_correct_payment_date`. Igual que las anteriores, solo `service_role` las ejecuta.
 - **Nota de bitácora (prueba del 07/12/2026, 1ra quincena de noviembre):** de los 3 registros de la prueba en `payroll_audit_log`, el 2do (`staff_payment_date_split` con `created_split = false`, motivo «Se restablece fecha») guarda en `after_data.movements` la fecha anterior (18/11) en lugar de la nueva (17/11). Fue un error de `payroll_correct_staff_date` al cambiar solo la fecha de un movimiento ya separado, corregido el mismo día. La fecha correcta está en `after_data.movement_date`. Fue una prueba: la corrección se revirtió y los movimientos quedaron como estaban. La bitácora no se edita, así que el registro se conserva tal cual.
 
+## Anexo. Regla de borrado de abonos (`scripts/payments_delete_guard.sql`)
+
+Solo superadmin y finanzas pueden borrar abonos (`payments`). La pantalla solo les muestra el botón a ellos y la base rechaza a los demás. Aplicado en Supabase el 12/09/2026; no modificó datos.
+
+- **Función `payments_can_delete(p_user uuid)`:** devuelve `boolean`, `SECURITY DEFINER`, `search_path = public`. Es verdadera si el usuario existe en `public.users`, está activo (`coalesce(is_active, true)`) y su rol (`roles.name`) es `superadmin` o `finanzas`. No incluye `direccion_general` ni usa `user_permissions`.
+- **Función `payments_delete_guard()`:** trigger, `SECURITY DEFINER`. Si la petición viene de la app (`auth.role()` es `authenticated` o `anon`) y `auth.uid()` es nulo o no pasa `payments_can_delete`, lanza «Solo superadmin y finanzas pueden borrar abonos» con `errcode 42501`. Las conexiones de servidor (`service_role` o conexión directa a Postgres, usadas por los scripts de corrección) no se bloquean.
+- **Trigger `payments_00_delete_guard`:** `BEFORE DELETE ... FOR EACH ROW` en `payments`. El prefijo `00` hace que corra antes que los demás triggers de borrado (comisión e historial), así un borrado rechazado no deja rastro.
+- **Permisos:** `public`, `anon` y `authenticated` no pueden ejecutar ninguna de las dos funciones directamente (`revoke all`). **Igual que con nómina, si se borran y se vuelven a crear (`drop function` + `create function`, o al crearlas en Cloud SQL), el permiso regresa a `EXECUTE` para `PUBLIC` y hay que repetir los `revoke` del script.** Un `create or replace` conserva los permisos.
+- **Dependencias de Supabase:** usa `auth.role()` y `auth.uid()`. Se usa `auth.role()` y no `current_user` porque dentro de `SECURITY DEFINER` `current_user` es el dueño de la función. En Cloud SQL no existen; hay dos opciones:
+  1. Mover la regla a la ruta del servidor que borre abonos, con el usuario del token de Firebase, y quitar el trigger (recomendado si se quita RLS).
+  2. Conservar el trigger leyendo el usuario de `current_setting('app.user_id', true)`, que la app fija con `SET LOCAL` en cada transacción. En ese caso, una conexión sin `app.user_id` (scripts) debe seguir pasando, como hoy pasa `service_role`.
+- **Efectos de borrar un abono permitido (no cambian con esta regla):**
+  - **Factura:** los triggers de `scripts/invoice_partial_payments.sql` recalculan lo pagado, el saldo y el estado.
+  - **Bancos:** no hay un movimiento que borrar; Bancos calcula los ingresos de facturas directo de `payments`, así que el ingreso desaparece solo.
+  - **Comisión (trigger existente):** si está pendiente o aprobada y se generó sola, se cancela con motivo «Pago X eliminado». Si ya se pagó, se separa del abono y queda «pendiente de ajuste por -$X» para descontarla a mano. Si se capturó a mano y no está pagada, se conserva y solo se separa del abono.
+  - **Historial:** `log_finance_payment_delete` registra «Pago eliminado por $X» con el autor de `finance_history_actor()`.
+- **Verificación:** `scripts/payments_delete_guard_preview.mjs` tiene tres modos. Sin opciones hace la vista previa con rollback. `--apply` aplica el SQL. `--verify` prueba con rollback en la base real que un usuario sin esos roles no puede borrar y que superadmin y finanzas sí, y que las funciones no se pueden ejecutar directamente. Correrlo de nuevo en Cloud SQL después de recrear la regla.
+
 ## Anexo. Cotizaciones en Cuentas y contrato en Clientes
 
 La cotización vive en Cuentas (`entity_quotations`, `owner_type = 'account'`); en Clientes solo se mide el contrato (`clients.contract_url`). Se retiró la sección y la categoría «Cotización» del cliente (el Avance del Perfil vuelve a 26 campos).
