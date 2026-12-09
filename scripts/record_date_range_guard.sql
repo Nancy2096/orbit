@@ -2,9 +2,10 @@
 -- Solo se valida una fecha cuando se inserta o cuando cambia, así los registros viejos
 -- fuera de rango se pueden seguir editando en otros campos sin corregir la fecha.
 --
--- Excepción de históricos: un argumento que empieza con '@' nombra una columna booleana
--- (invoices.is_historical, payments.is_pre_orbit). Si está en true, el mínimo baja a 01/01/2015.
--- Quién puede poner esa marca lo controla scripts/historical_invoices_setup.sql (superadmin y finanzas).
+-- Excepción de históricos: un argumento que empieza con '@' nombra una columna booleana.
+-- Solo se usa en invoices.is_historical: si está en true, el mínimo de emisión y vencimiento baja a 01/01/2015.
+-- Los abonos no tienen excepción. Quién puede marcar una factura como histórica lo controla
+-- scripts/historical_invoices_setup.sql (superadmin y finanzas).
 
 create or replace function public.enforce_record_date_range()
 returns trigger
@@ -63,7 +64,7 @@ create trigger trg_00_date_range before insert or update on public.expenses
 
 drop trigger if exists trg_00_date_range on public.payments;
 create trigger trg_00_date_range before insert or update on public.payments
-  for each row execute function public.enforce_record_date_range('@is_pre_orbit', 'payment_date');
+  for each row execute function public.enforce_record_date_range('payment_date');
 
 drop trigger if exists trg_00_date_range on public.invoices;
 create trigger trg_00_date_range before insert or update on public.invoices

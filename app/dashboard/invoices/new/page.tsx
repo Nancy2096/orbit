@@ -686,7 +686,6 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
     if (isHistorical) {
       const { data, error } = await supabase.rpc("next_historical_folio", {
         p_agency_id: formData.agency_id,
-        p_kind: "invoice",
         p_date: formData.issue_date,
       })
       if (error || !data) {

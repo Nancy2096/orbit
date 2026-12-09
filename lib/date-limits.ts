@@ -2,7 +2,7 @@
 export const MIN_RECORD_DATE = "2026-01-01"
 export const MAX_RECORD_DATE = "2030-12-31"
 
-// Facturas históricas y pagos previos a Orbit (scripts/historical_invoices_setup.sql).
+// Solo la fecha de emisión/vencimiento de facturas históricas (scripts/historical_invoices_setup.sql).
 export const HISTORICAL_MIN_DATE = "2015-01-01"
 export const HISTORICAL_MAX_DATE = "2025-12-31"
 
