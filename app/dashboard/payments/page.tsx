@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import Link from "next/link"
 import { createClient } from "@/lib/supabase/client"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import {
   Select,
   SelectContent,
@@ -1088,6 +1089,7 @@ export default function IncomesPage() {
                 <Input
                   id="edit_balance_date"
                   type="date"
+                  min={MIN_RECORD_DATE}
                   max={todayInMexicoCity()}
                   value={editBalanceDate}
                   onChange={(e) => setEditBalanceDate(e.target.value)}
@@ -1170,6 +1172,8 @@ export default function IncomesPage() {
                 <Input
                   id="capital_date"
                   type="date"
+                  min={MIN_RECORD_DATE}
+                  max={MAX_RECORD_DATE}
                   value={newCapital.transaction_date}
                   onChange={(e) => setNewCapital({ ...newCapital, transaction_date: e.target.value })}
                 />

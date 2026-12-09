@@ -10,6 +10,7 @@ import { formatDateOnly, todayInMexicoCity } from "@/lib/date-mx"
 import { EXPENSE_MOVEMENT_SOURCE } from "@/lib/expense-bank-movement"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import {
   Table,
   TableBody,
@@ -1454,6 +1455,8 @@ const filteredPayments = payments.filter((payment) => {
                 <Label>Fecha del Pago *</Label>
                 <Input
                   type="date"
+                  min={MIN_RECORD_DATE}
+                  max={MAX_RECORD_DATE}
                   value={formData.payment_date}
                   onChange={(e) => setFormData({ ...formData, payment_date: e.target.value })}
                 />

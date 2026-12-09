@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client"
 import { upload } from "@vercel/blob/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import { PaymentDateField, getPaymentDateError } from "@/components/finance/payment-date-dialog"
 import { formatDateOnly, todayInMexicoCity } from "@/lib/date-mx"
 import {
@@ -2064,6 +2065,8 @@ const resetExpenseForm = () => {
               <Label>Fecha de Inicio *</Label>
               <Input
                 type="date"
+                min={MIN_RECORD_DATE}
+                max={MAX_RECORD_DATE}
                 value={expenseForm.start_date}
                 onChange={(e) => setExpenseForm({ ...expenseForm, start_date: e.target.value })}
               />
@@ -2073,7 +2076,8 @@ const resetExpenseForm = () => {
               <Input
                 type="date"
                 value={expenseForm.end_date}
-                min={expenseForm.start_date || undefined}
+                min={expenseForm.start_date || MIN_RECORD_DATE}
+                max={MAX_RECORD_DATE}
                 onChange={(e) => setExpenseForm({ ...expenseForm, end_date: e.target.value })}
               />
             </div>

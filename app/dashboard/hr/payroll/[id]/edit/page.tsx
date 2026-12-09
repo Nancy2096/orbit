@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -238,6 +239,8 @@ export default function EditPayrollPeriodPage() {
                 <Input
                   id="payment_date"
                   type="date"
+                  min={MIN_RECORD_DATE}
+                  max={MAX_RECORD_DATE}
                   value={formData.payment_date}
                   onChange={(e) => setFormData({ ...formData, payment_date: e.target.value })}
                 />
@@ -248,6 +251,8 @@ export default function EditPayrollPeriodPage() {
                 <Input
                   id="start_date"
                   type="date"
+                  min={MIN_RECORD_DATE}
+                  max={MAX_RECORD_DATE}
                   value={formData.start_date}
                   onChange={(e) => setFormData({ ...formData, start_date: e.target.value })}
                   required
@@ -259,6 +264,8 @@ export default function EditPayrollPeriodPage() {
                 <Input
                   id="end_date"
                   type="date"
+                  min={MIN_RECORD_DATE}
+                  max={MAX_RECORD_DATE}
                   value={formData.end_date}
                   onChange={(e) => setFormData({ ...formData, end_date: e.target.value })}
                   required

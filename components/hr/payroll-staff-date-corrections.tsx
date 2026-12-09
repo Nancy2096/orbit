@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE } from "@/lib/date-limits"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
@@ -276,8 +277,9 @@ export function StaffDateCorrections({
                 id="staff-date-new"
                 type="date"
                 className="w-44"
-                value={date}
-                max={todayInMexico()}
+              value={date}
+              min={MIN_RECORD_DATE}
+              max={todayInMexico()}
                 onChange={(e) => setDate(e.target.value)}
               />
             </div>

@@ -19,6 +19,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
 import { Button } from "@/components/ui/button"
@@ -1075,6 +1076,8 @@ function MovementsContent() {
                 <Input
                   id="movement_date"
                   type="date"
+                  min={MIN_RECORD_DATE}
+                  max={MAX_RECORD_DATE}
                   value={form.movement_date}
                   onChange={(e) => setForm({ ...form, movement_date: e.target.value })}
                 />

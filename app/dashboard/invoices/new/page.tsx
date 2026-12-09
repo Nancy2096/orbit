@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client"
 import { addMonthsToDateString } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import {
@@ -1091,6 +1092,8 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                     <Input
                       id="issue_date"
                       type="date"
+                      min={MIN_RECORD_DATE}
+                      max={MAX_RECORD_DATE}
                       value={formData.issue_date}
                       onChange={(e) => setFormData({ ...formData, issue_date: e.target.value })}
                       required
@@ -1125,6 +1128,8 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                       type="date"
                       required
                       aria-required="true"
+                      min={MIN_RECORD_DATE}
+                      max={MAX_RECORD_DATE}
                       value={formData.due_date}
                       onChange={(e) => setFormData({ ...formData, due_date: e.target.value })}
                     />
