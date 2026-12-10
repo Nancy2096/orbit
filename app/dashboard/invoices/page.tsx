@@ -40,7 +40,7 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
-import { Plus, Search, FileText, Eye, DollarSign, Clock, AlertCircle, CheckCircle, Settings, Upload, CreditCard, MoreHorizontal, X, RefreshCw, Landmark, Pencil, Trash2, Send, Paperclip, Download, FileSpreadsheet } from "lucide-react"
+import { Plus, Search, FileText, Eye, DollarSign, Clock, AlertCircle, CheckCircle, Settings, Upload, CreditCard, MoreHorizontal, X, RefreshCw, Landmark, Pencil, Trash2, Send, Paperclip, Download, FileSpreadsheet, Copy } from "lucide-react"
 import * as XLSX from "xlsx"
 import {
   AlertDialog,
@@ -1393,6 +1393,13 @@ if (agencyId) {
                             >
                               <Pencil className="mr-2 h-4 w-4" />
                               Editar
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => router.push(`/dashboard/invoices/new?clone=${invoice.id}`)}
+                              className="cursor-pointer"
+                            >
+                              <Copy className="mr-2 h-4 w-4" />
+                              Clonar
                             </DropdownMenuItem>
                             <DropdownMenuItem 
                               onClick={() => openStatusModal(invoice)}
