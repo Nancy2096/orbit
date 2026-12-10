@@ -790,6 +790,10 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
     )
   }
 
+  const updateItemDescription = (id: string, description: string) => {
+    setItems(prev => prev.map(item => (item.id === id ? { ...item, description } : item)))
+  }
+
   const calculateTotals = () => {
     const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0)
     const taxAmount = items.reduce((sum, item) => sum + item.tax_amount, 0)
@@ -825,6 +829,12 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
 
     if (items.length === 0) {
       setError("Debe agregar al menos una partida a la factura")
+      setLoading(false)
+      return
+    }
+
+    if (items.some(item => !item.description.trim())) {
+      setError("Todos los conceptos deben tener descripción")
       setLoading(false)
       return
     }
@@ -1576,7 +1586,14 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                     <TableBody>
                       {items.map((item) => (
                         <TableRow key={item.id}>
-                          <TableCell>{item.description}</TableCell>
+                          <TableCell className="min-w-[220px]">
+                            <Input
+                              value={item.description}
+                              onChange={(e) => updateItemDescription(item.id, e.target.value)}
+                              className="h-8"
+                              aria-label="Descripción del concepto"
+                            />
+                          </TableCell>
                           <TableCell className="text-right">
                             <Input
                               type="number"
