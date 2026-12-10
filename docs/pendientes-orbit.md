@@ -13,7 +13,7 @@ se usa la cuenta `administracion.finanzas@`.
 | A | Aplicar `scripts/bank_transfers_2_aplicar.sql` y comparar la huella de datos antes y después. | Hecho 12/10/2026: sin cambios en los datos existentes (sólo se agregó la columna vacía `expenses.bank_transfer_id` y la categoría "Comisiones bancarias") |
 | B | Confirmar que `anon` y `authenticated` no pueden ejecutar las funciones de traspasos ni escribir en `bank_transfers`. | Hecho 12/10/2026 |
 | C | Probar el diálogo "Traspaso entre cuentas" en Movimientos, en el preview del #196. | Pendiente |
-| D | Fusionar el PR #196 con confirmación. | Pendiente |
+| D | Fusionar el PR #196 con confirmación. | Hecho 12/10/2026 |
 
 Pruebas con reversión total: `scripts/bank_transfers_1_vista_previa.cjs` y
 `scripts/bank_transfers_1b_otros_movimientos.cjs` (gastos, nómina y movimientos manuales no
@@ -67,3 +67,21 @@ los `revoke` del final del script de aplicar.
 
 Cerrarlo cuando el #190 esté fusionado. Lo de traspasos ya llegó con el #196, así que no hay que
 volver a aplicar `scripts/bank_transfers_2_aplicar.sql`.
+
+## Reglas por rol en tablas financieras
+
+Hacerlo en una sola etapa para todas las tablas financieras, no tabla por tabla. Ir después de
+cerrar la escritura de `bank_movements` (paso 2 de arriba).
+
+- **`bank_transfers`:** hoy cualquier usuario con sesión (`authenticated`) puede **leer** todos
+  los traspasos, porque la política de lectura no filtra nada. Nadie puede escribir desde el
+  navegador. No se limita por separado: entra en esta etapa.
+- **Tablas a revisar juntas:** `bank_movements`, `bank_transfers`, `bank_accounts`, `expenses`,
+  `invoices`, `invoice_items` y las de nómina (`payroll_periods`, `payroll_staff_payments`,
+  `payroll_audit_log`).
+- **Qué definir:** qué roles pueden leer cada tabla (por ejemplo, finanzas y administración) y
+  si las demás personas ven sólo lo suyo o nada. Usar la misma regla de rol que el servidor
+  (`requireBankAdmin`) para que la app y la base coincidan.
+- **Cómo:** mismo formato que los otros cambios (vista previa con reversión total, aplicar,
+  revertir) y comprobar en la app, con un usuario de cada rol, que las pantallas de Finanzas
+  siguen cargando.
