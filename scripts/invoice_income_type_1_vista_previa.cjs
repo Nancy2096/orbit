@@ -83,13 +83,19 @@ async function main() {
 
     await c.query("savepoint t")
     try {
-      await c.query(`insert into invoices (agency_id, invoice_number, status, issue_date, subtotal, total_amount)
-        values ($1, 'PRUEBA-TIPO-0001', 'draft', current_date, 0, 0)`, [sample.agency_id])
-      check("Rechaza una factura nueva sin tipo de ingreso", false, "no fue rechazado")
+      const legacy = await one(`insert into invoices (agency_id, invoice_number, status, issue_date, subtotal, total_amount)
+        values ($1, 'PRUEBA-TIPO-0001', 'draft', current_date, 0, 0) returning id, income_type`, [sample.agency_id])
+      check("Factura sin tipo (código anterior) se crea como agency_income", legacy.income_type === "agency_income", legacy.income_type)
+      const legacyItem = await one(`insert into invoice_items (invoice_id, description, unit_price, subtotal, total)
+        values ($1, 'Línea sin tipo', 1, 1, 1) returning income_type`, [legacy.id])
+      check("Línea sin tipo (código anterior) se crea como agency_income", legacyItem.income_type === "agency_income", legacyItem.income_type)
     } catch (e) {
-      check("Rechaza una factura nueva sin tipo de ingreso", /income_type/.test(e.message), `rechazado: ${e.message}`)
+      check("Factura sin tipo (código anterior) se crea como agency_income", false, e.message)
     }
     await c.query("rollback to savepoint t")
+    const colDefault = await one(`select column_default d from information_schema.columns
+      where table_schema = 'public' and table_name = 'invoices' and column_name = 'income_type'`)
+    check("invoices.income_type tiene valor por defecto agency_income", /agency_income/.test(colDefault.d || ""), colDefault.d)
     await expectError("Rechaza un tipo de ingreso inválido en la factura",
       `update invoices set income_type = 'otro' where id = $1`, [sample.id])
     await expectError("Rechaza un tipo de ingreso inválido en la línea",

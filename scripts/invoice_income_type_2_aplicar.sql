@@ -37,7 +37,10 @@ update public.invoice_items ii
  where i.id = ii.invoice_id
    and ii.income_type is null;
 
+-- Valor por defecto para que el código anterior (que no envía income_type) siga creando facturas.
+-- La pantalla nueva lo pide obligatorio.
 alter table public.invoices
+  alter column income_type set default 'agency_income',
   alter column income_type set not null,
   add constraint invoices_income_type_check
     check (income_type in ('agency_income', 'client_investment'));
@@ -47,7 +50,9 @@ alter table public.invoice_items
   add constraint invoice_items_income_type_check
     check (income_type in ('agency_income', 'client_investment'));
 
--- Una línea sin tipo toma el de su factura (altas desde prefacturas, importaciones, etc.).
+-- Valor por defecto de la línea: el tipo de su factura y, si no se encuentra, 'agency_income'.
+-- Va en el trigger y no como DEFAULT de columna porque un DEFAULT llenaría la línea antes del
+-- trigger y la línea dejaría de heredar el tipo de su factura.
 create or replace function public.invoice_item_default_income_type()
 returns trigger
 language plpgsql
@@ -57,6 +62,7 @@ as $$
 begin
   if new.income_type is null then
     select income_type into new.income_type from public.invoices where id = new.invoice_id;
+    new.income_type := coalesce(new.income_type, 'agency_income');
   end if;
   return new;
 end;

@@ -76,13 +76,12 @@ Qué hace el script:
 - Crea la vista `invoice_income_split` (con `security_invoker`), que usan los reportes para
   excluir sólo las líneas de inversión.
 
-Orden dentro del paso: correr la vista previa, aplicar el SQL y **en seguida** fusionar el PR,
-en un momento sin facturación en curso. `invoices.income_type` es obligatorio y no tiene valor
-por defecto, así que:
+Orden dentro del paso: correr la vista previa, aplicar el SQL y después fusionar el PR.
 
-- Con el SQL aplicado y el PR sin fusionar, el código anterior no puede crear facturas (ni desde
-  pagos por cuenta de cliente ni desde prefacturas) porque no envía `income_type`.
-- Con el PR fusionado y el SQL sin aplicar, el código nuevo falla porque la columna no existe.
+- `invoices.income_type` tiene `agency_income` como valor por defecto, y una línea sin tipo toma
+  el de su factura (o `agency_income`). Con el SQL aplicado y el PR sin fusionar, el código
+  anterior sigue creando facturas; quedan como ingreso de la agencia y se pueden reclasificar.
+- La pantalla nueva sí pide el tipo de ingreso obligatorio.
+- No fusionar el PR antes de aplicar el SQL: el código nuevo falla si la columna no existe.
 
-Mientras el despliegue de producción termina (1 a 2 minutos), no crear facturas. Los reportes
-no se rompen en ningún caso: si la vista no existe, siguen sumando el total como antes.
+Los reportes no se rompen en ningún caso: si la vista no existe, siguen sumando el total como antes.
