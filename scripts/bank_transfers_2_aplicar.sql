@@ -146,6 +146,7 @@ create trigger trg_10_transfer_fee_guard
   for each row execute function public.expenses_guard_transfer_fee();
 
 drop function if exists public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, uuid, text);
+drop function if exists public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text);
 
 create or replace function public.bank_transfer_create(
   p_from_account_id uuid,
@@ -159,7 +160,8 @@ create or replace function public.bank_transfer_create(
   p_confirm_inter_agency boolean,
   p_fee_as_expense boolean,
   p_user_id uuid,
-  p_user_name text
+  p_user_name text,
+  p_expense_staff_id uuid
 ) returns uuid
 language plpgsql
 security definer
@@ -230,9 +232,20 @@ begin
     if v_fee <= 0 then
       raise exception 'Para registrar la comisión como gasto escribe el monto de la comisión' using errcode = 'P0001';
     end if;
-    select id into v_staff from public.staff where user_id = p_user_id order by id limit 1;
-    if v_staff is null then
-      raise exception 'Tu usuario no tiene ficha en Personal; no se puede registrar el gasto de la comisión' using errcode = 'P0001';
+    -- Responsable del gasto: el elegido en el diálogo o, si no, la ficha del usuario.
+    if p_expense_staff_id is not null then
+      select id into v_staff from public.staff
+       where id = p_expense_staff_id and is_active is not false and employment_status = 'active';
+      if v_staff is null then
+        raise exception 'El responsable elegido no existe o no está activo en Personal' using errcode = 'P0001';
+      end if;
+    else
+      select id into v_staff from public.staff
+       where user_id = p_user_id and is_active is not false and employment_status = 'active'
+       order by id limit 1;
+      if v_staff is null then
+        raise exception 'Tu usuario no tiene ficha activa en Personal; elige el responsable del gasto' using errcode = 'P0001';
+      end if;
     end if;
     select id into v_category from public.expense_categories
      where agency_id is null and lower(trim(name)) = 'comisiones bancarias' and is_active is not false
@@ -380,11 +393,11 @@ begin
 end
 $$;
 
-revoke all on function public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text) from public, anon, authenticated;
+revoke all on function public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text, uuid) from public, anon, authenticated;
 revoke all on function public.bank_transfer_void(uuid, text, uuid, text) from public, anon, authenticated;
 revoke all on function public.bank_movements_guard_transfer() from public, anon, authenticated;
 revoke all on function public.expenses_guard_transfer_fee() from public, anon, authenticated;
-grant execute on function public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text) to service_role;
+grant execute on function public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text, uuid) to service_role;
 grant execute on function public.bank_transfer_void(uuid, text, uuid, text) to service_role;
 
 commit;
