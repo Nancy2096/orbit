@@ -454,26 +454,24 @@ function MovementsContent() {
 
     setSaving(true)
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser()
-
-      const acct = accounts.find((a) => a.id === form.bank_account_id)
-
-      const { error } = await supabase.from("bank_movements").insert({
-        bank_account_id: form.bank_account_id,
-        agency_id: acct?.agency_id ?? null,
-        movement_type: form.movement_type,
-        category: form.category,
-        amount,
-        description: form.description.trim() || null,
-        reference: form.reference.trim() || null,
-        movement_date: form.movement_date,
-        source_type: "manual",
-        created_by: user?.id ?? null,
+      const response = await fetch("/api/bank-movements/manual", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bank_account_id: form.bank_account_id,
+          movement_type: form.movement_type,
+          category: form.category,
+          amount,
+          description: form.description,
+          reference: form.reference,
+          movement_date: form.movement_date,
+        }),
       })
-
-      if (error) throw error
+      if (!response.ok) {
+        const { error } = await response.json().catch(() => ({ error: null }))
+        toast.error(error || "Error al registrar el movimiento")
+        return
+      }
       toast.success("Movimiento registrado")
       setShowDialog(false)
       load()
@@ -504,10 +502,10 @@ function MovementsContent() {
     }
     if (!confirm("¿Eliminar este movimiento? El saldo del banco se ajustará.")) return
 
-    const { error } = await supabase.from("bank_movements").delete().eq("id", movement.id)
-    if (error) {
-      console.error("Error eliminando movimiento:", error)
-      toast.error("Error al eliminar el movimiento")
+    const response = await fetch(`/api/bank-movements/manual/${movement.id}`, { method: "DELETE" })
+    if (!response.ok) {
+      const { error } = await response.json().catch(() => ({ error: null }))
+      toast.error(error || "Error al eliminar el movimiento")
       return
     }
     toast.success("Movimiento eliminado")
