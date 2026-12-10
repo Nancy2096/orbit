@@ -1165,8 +1165,24 @@ export default function PayrollDetailPage({
     }
   }
 
+  // Una nómina pagada del esquema nuevo no se recalcula (ni se revierten sus
+  // movimientos) mientras tenga colaboradores conciliados.
+  const blockedByReconciliation = () => {
+    if (period?.status !== "paid") return false
+    if (!recon.data) {
+      toast.error("Espera a que cargue la conciliación de la nómina")
+      return true
+    }
+    if (!recon.data.legacy && recon.data.payments.some((p) => p.status === "reconciled")) {
+      toast.error("Primero deshaz la conciliación de cada colaborador")
+      return true
+    }
+    return false
+  }
+
   const handleCalculatePayroll = async () => {
     if (!period) return
+    if (blockedByReconciliation()) return
     if (!period.tax_config) {
       toast.error("Esta nómina no tiene tasas guardadas. Confírmalas antes de calcular.")
       setShowConfigDialog(true)
@@ -1209,6 +1225,7 @@ export default function PayrollDetailPage({
 
   const runCalculation = async (rate: RateChange) => {
     if (!period) return
+    if (blockedByReconciliation()) return
     setCalculating(true)
     try {
       // Se rearman los renglones desde cero (misma lógica que la vista previa):
@@ -1298,6 +1315,7 @@ export default function PayrollDetailPage({
     manualEditsReplaced: string[],
   ) => {
     if (!period) return
+    if (blockedByReconciliation()) return
     const freshIds = new Set(updatedEntries.map((e) => e.staff_id))
     const excluded = saved
       .filter((e) => !freshIds.has(e.staff_id))
@@ -1449,85 +1467,6 @@ export default function PayrollDetailPage({
     }
   }
 
-  // Registra la salida de dinero de cada banco de origen al pagar la nómina.
-  // Agrupa el neto por nombre de banco del empleado (payroll_bank_name) y lo
-  // descuenta de la cuenta primaria/activa de ese banco. Es idempotente:
-  // elimina los movimientos previos de este periodo antes de insertar.
-  const registerPayrollBankMovements = async (periodId: string) => {
-    const entriesByBankName = new Map<string, PayrollEntry[]>()
-    for (const e of entries) {
-      const bankName = (e.staff.payroll_bank_name || "").trim()
-      if (!bankName || (Number(e.net_pay) || 0) <= 0) continue
-      entriesByBankName.set(bankName, [...(entriesByBankName.get(bankName) || []), e])
-    }
-
-    // Limpiar movimientos previos de nómina de este periodo (idempotencia).
-    await supabase
-      .from("bank_movements")
-      .delete()
-      .eq("source_type", "payroll_period")
-      .eq("source_id", periodId)
-
-    if (entriesByBankName.size === 0) return { registered: 0, unmatched: [] as string[] }
-
-    const { data: accounts } = await supabase
-      .from("bank_accounts")
-      .select("id, bank_name, agency_id, is_primary, is_active, currency_id")
-      .eq("is_active", true)
-
-    // Elige la cuenta de un banco por nombre: prioriza la primaria, si no la
-    // primera cuenta activa con ese nombre.
-    const pickAccount = (bankName: string) => {
-      const matches = (accounts || []).filter(
-        (a: Record<string, unknown>) =>
-          String(a.bank_name || "").trim().toLowerCase() === bankName.toLowerCase(),
-      )
-      if (matches.length === 0) return null
-      return matches.find((a: Record<string, unknown>) => a.is_primary) || matches[0]
-    }
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser()
-
-    const rows: Record<string, unknown>[] = []
-    const unmatched: string[] = []
-    for (const [bankName, bankEntries] of entriesByBankName.entries()) {
-      const acct = pickAccount(bankName) as Record<string, unknown> | null
-      if (!acct) {
-        unmatched.push(bankName)
-        continue
-      }
-      const bankCode = currencyCodeById(acct.currency_id as string | null)
-      const items = buildPayrollBreakdownItems(bankEntries, bankCode, currencyCodeById)
-      const amount = sumBreakdown(items)
-      if (amount <= 0) continue
-      rows.push({
-        bank_account_id: acct.id,
-        agency_id: acct.agency_id ?? null,
-        movement_type: "salida",
-        category: "nomina",
-        amount,
-        description: `Pago de nómina ${period?.period_name ?? ""} · ${bankName}`.trim(),
-        reference: period?.period_name ?? null,
-        movement_date: new Date().toISOString().split("T")[0],
-        source_type: "payroll_period",
-        source_id: periodId,
-        created_by: user?.id ?? null,
-        breakdown: { source: "registro", bank_code: bankCode, items },
-      })
-    }
-
-    if (rows.length > 0) {
-      const { error } = await supabase.from("bank_movements").insert(rows)
-      if (error) {
-        console.error("Error registrando movimientos de nómina:", error)
-        throw error
-      }
-    }
-    return { registered: rows.length, unmatched }
-  }
-
   // Salidas de nómina de este periodo registradas en bancos que no son MXN
   // (candidatas a la corrección única de pagos en dólares).
   const loadUsdPayrollMovements = async (periodId: string) => {
@@ -1608,22 +1547,26 @@ export default function PayrollDetailPage({
 
     setSavingUsdCorrection(true)
     try {
-      for (const m of usdMovements) {
+      const expected = usdMovements.map((m) => {
         const correctedEntries = entriesForBank(m.bank_name).map((e) => {
           const c = corrections.get(e.staff_id)
           return c ? { ...e, paid_currency_code: c.code, paid_amount: c.amount } : e
         })
         const items = buildPayrollBreakdownItems(correctedEntries, m.currency_code, currencyCodeById)
-        const total = sumBreakdown(items)
-        const { error } = await supabase
-          .from("bank_movements")
-          .update({
-            amount: total,
-            breakdown: { source: "registro", bank_code: m.currency_code, items },
-            description: `Pago de nómina ${period.period_name} · ${m.bank_name} (corregido a ${m.currency_code})`,
-          })
-          .eq("id", m.id)
-        if (error) throw error
+        return { movement_id: m.id, amount: sumBreakdown(items) }
+      })
+      const res = await fetch(`/api/payroll/${period.id}/bank-movements`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          corrections: Array.from(corrections.entries()).map(([staff_id, c]) => ({ staff_id, ...c })),
+          expected,
+        }),
+      })
+      if (!res.ok) {
+        const message = (await res.json().catch(() => ({}))).error || "No se pudo corregir"
+        toast.error(message)
+        return
       }
 
       const updatedEntries = entries.map((e) => {
@@ -1674,11 +1617,11 @@ export default function PayrollDetailPage({
   // Revierte (elimina) los movimientos bancarios generados por el pago de un
   // periodo, devolviendo el dinero al saldo de cada banco.
   const revertPayrollBankMovements = async (periodId: string) => {
-    await supabase
-      .from("bank_movements")
-      .delete()
-      .eq("source_type", "payroll_period")
-      .eq("source_id", periodId)
+    const res = await fetch(`/api/payroll/${periodId}/bank-movements`, { method: "DELETE" })
+    if (!res.ok) {
+      const message = (await res.json().catch(() => ({}))).error || "No se pudieron revertir los movimientos bancarios"
+      toast.error(message)
+    }
   }
 
   const handleMarkAsPaid = async () => {
