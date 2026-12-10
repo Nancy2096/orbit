@@ -3,68 +3,30 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 export const EXPENSE_MOVEMENT_SOURCE = "expense"
 export const EXPENSE_MOVEMENT_CATEGORY = "gasto"
 
+const errorFrom = async (response: Response, fallback: string) => {
+  const body = (await response.json().catch(() => null)) as { error?: string } | null
+  return new Error(body?.error || fallback)
+}
+
 /**
- * Mantiene la salida bancaria de un gasto alineada con su estado.
- * El saldo de cada banco se calcula a partir de `bank_movements`, así que un
- * gasto pagado solo afecta al banco si tiene su movimiento de salida aquí.
- *  - Pagado con banco de salida: crea o actualiza la salida.
- *  - Cualquier otro estado: elimina la salida si existía.
+ * Mantiene la salida bancaria de un gasto alineada con su estado. La escritura
+ * en bank_movements la hace el servidor (ver lib/server/expense-bank-movement.ts).
+ * Se conserva el parámetro `supabase` para no cambiar a quienes la llaman.
  */
-export async function syncExpenseBankMovement(supabase: SupabaseClient, expenseId: string) {
-  const { data: expense, error } = await supabase
-    .from("expenses")
-    .select(
-      "id, status, bank_account_id, total_amount, payment_date, expense_number, description, bank_account:bank_accounts(agency_id)",
-    )
-    .eq("id", expenseId)
-    .maybeSingle()
+export async function syncExpenseBankMovement(_supabase: SupabaseClient, expenseId: string) {
+  const response = await fetch(`/api/expenses/${expenseId}/bank-movement`, { method: "POST" })
+  if (!response.ok) throw await errorFrom(response, "No se pudo actualizar la salida bancaria del gasto")
+}
 
-  if (error) throw error
-
-  const { data: existing } = await supabase
-    .from("bank_movements")
-    .select("id")
-    .eq("source_type", EXPENSE_MOVEMENT_SOURCE)
-    .eq("source_id", expenseId)
-
-  const existingIds = (existing || []).map((m: { id: string }) => m.id)
-
-  if (!expense || expense.status !== "paid" || !expense.bank_account_id) {
-    if (existingIds.length > 0) {
-      const { error: delError } = await supabase.from("bank_movements").delete().in("id", existingIds)
-      if (delError) throw delError
-    }
-    return
-  }
-
-  const bank = Array.isArray(expense.bank_account) ? expense.bank_account[0] : expense.bank_account
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
-  const movement = {
-    bank_account_id: expense.bank_account_id,
-    agency_id: (bank as { agency_id?: string } | null)?.agency_id ?? null,
-    movement_type: "salida",
-    category: EXPENSE_MOVEMENT_CATEGORY,
-    amount: Math.abs(Number(expense.total_amount || 0)),
-    description: `Pago de gasto ${expense.expense_number || ""} · ${expense.description || ""}`.trim(),
-    reference: expense.expense_number || null,
-    movement_date: String(expense.payment_date || new Date().toISOString()).slice(0, 10),
-    source_type: EXPENSE_MOVEMENT_SOURCE,
-    source_id: expense.id,
-  }
-
-  if (existingIds.length > 0) {
-    const [keepId, ...duplicates] = existingIds
-    const { error: updError } = await supabase.from("bank_movements").update(movement).eq("id", keepId)
-    if (updError) throw updError
-    if (duplicates.length > 0) await supabase.from("bank_movements").delete().in("id", duplicates)
-    return
-  }
-
-  const { error: insError } = await supabase
-    .from("bank_movements")
-    .insert({ ...movement, created_by: user?.id ?? null })
-  if (insError) throw insError
+/** Borra gastos junto con su salida bancaria. Devuelve los IDs que sí se borraron. */
+export async function deleteExpensesWithMovements(expenseIds: string[]): Promise<string[]> {
+  if (expenseIds.length === 0) return []
+  const response = await fetch("/api/expenses/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: expenseIds }),
+  })
+  if (!response.ok) throw await errorFrom(response, "No se pudo eliminar el gasto")
+  const body = (await response.json()) as { deleted: string[] }
+  return body.deleted
 }
