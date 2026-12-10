@@ -12,6 +12,7 @@ import { MIN_RECORD_DATE } from "@/lib/date-limits"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   Dialog,
   DialogContent,
@@ -30,9 +31,24 @@ export interface StaffDateRow {
   currency: string | null
   amount: number | null
   movement_date: string | null
+  bank_account_id: string | null
+  currency_id: string | null
+  agency_id: string | null
   corrected: boolean
   can_revert: boolean
+  revert_kind: "payment" | "date" | null
 }
+
+export interface PaymentBankAccount {
+  id: string
+  bank_name: string
+  account_name: string | null
+  currency_id: string | null
+  agency_id: string | null
+  currency: string | null
+}
+
+const NO_BANK_CHANGE = "__same__"
 
 const fmtMoney = (n: number | null, code: string | null) =>
   n == null
@@ -93,18 +109,21 @@ export function StaffDateCorrections({
   legacy,
   rows,
   missingLineBanks,
+  bankAccounts,
   onChanged,
 }: {
   periodId: string
   legacy: boolean
   rows: StaffDateRow[]
   missingLineBanks: string[]
+  bankAccounts: PaymentBankAccount[]
   onChanged: () => void | Promise<void>
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [correctOpen, setCorrectOpen] = useState(false)
   const [revertRow, setRevertRow] = useState<StaffDateRow | null>(null)
   const [date, setDate] = useState("")
+  const [bankId, setBankId] = useState(NO_BANK_CHANGE)
   const [reason, setReason] = useState("")
   const [actorName, setActorName] = useState("")
   const [busy, setBusy] = useState(false)
@@ -112,7 +131,22 @@ export function StaffDateCorrections({
   const staffIds = Array.from(new Set(rows.map((r) => r.staff_id)))
   const allSelected = staffIds.length > 0 && staffIds.every((id) => selected.has(id))
   const validText = reason.trim().length >= 5 && actorName.trim().length >= 3
-  const validCorrect = !!date && date <= todayInMexico() && validText && selected.size > 0
+
+  // Solo se ofrece cambio de banco si todos los seleccionados están en la misma moneda y agencia.
+  const selectedRows = rows.filter((r) => selected.has(r.staff_id))
+  const currencies = new Set(selectedRows.map((r) => r.currency_id ?? ""))
+  const agencies = new Set(selectedRows.map((r) => r.agency_id ?? ""))
+  const sameGroup = selectedRows.length > 0 && currencies.size === 1 && agencies.size === 1 && !currencies.has("")
+  const groupCurrency = sameGroup ? selectedRows[0].currency_id : null
+  const groupAgency = sameGroup ? selectedRows[0].agency_id : null
+  const bankOptions = sameGroup
+    ? bankAccounts.filter((a) => a.currency_id === groupCurrency && a.agency_id === groupAgency)
+    : []
+  const selectedBanks = new Set(selectedRows.map((r) => r.bank_account_id))
+  const newBank = bankId === NO_BANK_CHANGE ? null : bankId
+  const bankIsNoop = newBank !== null && selectedBanks.size === 1 && selectedBanks.has(newBank)
+  const validCorrect =
+    (!!date || (!!newBank && !bankIsNoop)) && (!date || date <= todayInMexico()) && validText && selected.size > 0
 
   const toggle = (id: string, on: boolean) =>
     setSelected((prev) => {
@@ -125,6 +159,7 @@ export function StaffDateCorrections({
   const resetForm = () => {
     setReason("")
     setDate("")
+    setBankId(NO_BANK_CHANGE)
   }
 
   const submitCorrect = async () => {
@@ -132,22 +167,23 @@ export function StaffDateCorrections({
     setBusy(true)
     try {
       const { results } = await postReconciliation(periodId, {
-        action: "correct_staff_date",
-        date,
+        action: "correct_staff_payment",
+        date: date || null,
+        bankAccountId: newBank,
         staffIds: Array.from(selected),
         reason: reason.trim(),
         actorName: actorName.trim(),
       })
       const failed = (results as { error?: string }[]).filter((r) => r.error)
       const done = (results as unknown[]).length - failed.length
-      if (done > 0) toast.success(`Fecha corregida para ${done} colaborador(es)`)
+      if (done > 0) toast.success(`Pago corregido para ${done} colaborador(es)`)
       if (failed.length > 0) toast.error(`${failed.length} sin cambio: ${failed[0].error}`)
       setSelected(new Set())
       resetForm()
       setCorrectOpen(false)
       await onChanged()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "No se pudo corregir la fecha")
+      toast.error(e instanceof Error ? e.message : "No se pudo corregir el pago")
     } finally {
       setBusy(false)
     }
@@ -158,7 +194,7 @@ export function StaffDateCorrections({
     setBusy(true)
     try {
       await postReconciliation(periodId, {
-        action: "revert_staff_date",
+        action: revertRow.revert_kind === "payment" ? "revert_staff_payment" : "revert_staff_date",
         staffId: revertRow.staff_id,
         reason: reason.trim(),
         actorName: actorName.trim(),
@@ -175,8 +211,8 @@ export function StaffDateCorrections({
   }
 
   const description = legacy
-    ? "Nómina del esquema anterior: al corregir, la línea del colaborador se separa del movimiento de su banco con la fecha real. El total del banco no cambia."
-    : "Cambia solo la fecha del pago y de su movimiento bancario. El monto y el banco no cambian."
+    ? "Nómina del esquema anterior: al corregir fecha o banco, la línea del colaborador se separa del movimiento agrupado. Los montos no cambian."
+    : "Cambia la fecha y/o el banco del pago y de su movimiento bancario. El monto no cambia."
 
   return (
     <Card>
@@ -210,7 +246,7 @@ export function StaffDateCorrections({
                 </Label>
               </div>
               <Button disabled={selected.size === 0} onClick={() => setCorrectOpen(true)}>
-                Corregir fecha
+                Corregir pago
               </Button>
             </div>
 
@@ -264,10 +300,11 @@ export function StaffDateCorrections({
       <Dialog open={correctOpen} onOpenChange={(o) => !busy && setCorrectOpen(o)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Corregir fecha de pago</DialogTitle>
+            <DialogTitle>Corregir pago</DialogTitle>
             <DialogDescription className="text-pretty">
-              {selected.size} colaborador(es). {legacy ? "Su línea se separa del movimiento agrupado. " : ""}Los
-              montos no cambian. Queda registrado en la bitácora.
+              {selected.size} colaborador(es). Cambia la fecha, el banco o ambos.{" "}
+              {legacy ? "Su línea se separa del movimiento agrupado. " : ""}Los montos no cambian. Queda registrado en
+              la bitácora.
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-4">
@@ -277,11 +314,35 @@ export function StaffDateCorrections({
                 id="staff-date-new"
                 type="date"
                 className="w-44"
-              value={date}
-              min={MIN_RECORD_DATE}
-              max={todayInMexico()}
+                value={date}
+                min={MIN_RECORD_DATE}
+                max={todayInMexico()}
                 onChange={(e) => setDate(e.target.value)}
               />
+              <p className="text-xs text-muted-foreground">Déjala vacía para conservar la fecha actual.</p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="staff-bank-new">Banco de salida</Label>
+              <Select value={bankId} onValueChange={setBankId} disabled={!sameGroup}>
+                <SelectTrigger id="staff-bank-new" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_BANK_CHANGE}>Sin cambio de banco</SelectItem>
+                  {bankOptions.map((a) => (
+                    <SelectItem key={a.id} value={a.id}>
+                      {a.bank_name}
+                      {a.account_name ? ` · ${a.account_name}` : ""} ({a.currency || "—"})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground text-pretty">
+                {sameGroup
+                  ? "Solo cuentas activas de la misma moneda y agencia."
+                  : "Para cambiar el banco, selecciona colaboradores de la misma moneda y agencia."}
+                {bankIsNoop ? " Ya están en esa cuenta." : ""}
+              </p>
             </div>
             <ReasonAndName
               idPrefix="staff-date"
@@ -297,7 +358,7 @@ export function StaffDateCorrections({
             </Button>
             <Button onClick={submitCorrect} disabled={!validCorrect || busy}>
               {busy && <Spinner className="mr-2 h-4 w-4" />}
-              Guardar fecha
+              Guardar corrección
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -308,9 +369,11 @@ export function StaffDateCorrections({
           <DialogHeader>
             <DialogTitle>Revertir corrección</DialogTitle>
             <DialogDescription className="text-pretty">
-              {legacy
-                ? `La línea de ${revertRow?.name ?? ""} vuelve al movimiento de ${revertRow?.bank_name ?? "su banco"} y se borra el movimiento separado. El total no cambia.`
-                : `La fecha de ${revertRow?.name ?? ""} regresa a la que tenía antes de la última corrección.`}
+              {revertRow?.revert_kind === "payment"
+                ? `La fecha y el banco del pago de ${revertRow?.name ?? ""} regresan a los que tenía antes de la última corrección. Los montos no cambian.`
+                : legacy
+                  ? `La línea de ${revertRow?.name ?? ""} vuelve al movimiento de ${revertRow?.bank_name ?? "su banco"} y se borra el movimiento separado. El total no cambia.`
+                  : `La fecha de ${revertRow?.name ?? ""} regresa a la que tenía antes de la última corrección.`}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-4">

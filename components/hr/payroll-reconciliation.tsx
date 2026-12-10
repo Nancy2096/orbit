@@ -21,7 +21,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 
-import type { StaffDateRow } from "@/components/hr/payroll-staff-date-corrections"
+import type { PaymentBankAccount, StaffDateRow } from "@/components/hr/payroll-staff-date-corrections"
 
 export interface StaffPayment {
   staff_id: string
@@ -47,9 +47,10 @@ export interface ReconciliationData {
   legacy: boolean
   payments: StaffPayment[]
   audit: AuditRow[]
-  permissions: { editPaid: boolean; editPaymentDate: boolean; cancel: boolean }
+  permissions: { editPaid: boolean; editPaymentDate: boolean; cancel: boolean; correctPayment?: boolean }
   staffDates: StaffDateRow[]
   missingLineBanks: string[]
+  bankAccounts?: PaymentBankAccount[]
 }
 
 const fetcher = async (url: string) => {

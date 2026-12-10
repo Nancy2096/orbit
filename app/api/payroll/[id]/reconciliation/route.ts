@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import {
+  canCorrectPaidPayment,
   getPayrollActor,
   getPaidPayrollPermissions,
   loadPeriod,
@@ -36,10 +37,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       .eq("period_id", id)
       .order("created_at", { ascending: false })
       .limit(300),
-    getPaidPayrollPermissions(service, actor.userId),
+    getPaidPayrollPermissions(service, actor.userId, actor.roleName),
     service
       .from("bank_movements")
-      .select("id, amount, movement_date, staff_id, source_type, source_id, breakdown, bank_account:bank_accounts(bank_name, currency:currencies(code))")
+      .select("id, amount, movement_date, staff_id, source_type, source_id, breakdown, bank_account:bank_accounts(id, bank_name, agency_id, currency_id, currency:currencies(code))")
       .eq("source_type", "payroll_period")
       .eq("source_id", id),
     loadPeriod(service, id),
@@ -56,7 +57,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     if (ids.length > 0) {
       const { data } = await service
         .from("bank_movements")
-        .select("id, amount, movement_date, staff_id, source_type, source_id, breakdown, bank_account:bank_accounts(bank_name, currency:currencies(code))")
+        .select("id, amount, movement_date, staff_id, source_type, source_id, breakdown, bank_account:bank_accounts(id, bank_name, agency_id, currency_id, currency:currencies(code))")
         .in("id", ids)
       movementRows = (data ?? []) as MovementLite[]
     }
@@ -69,6 +70,24 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     period?.entries_snapshot ?? [],
   )
 
+  // Cuentas a las que se puede mover un pago (la base vuelve a validar moneda y agencia).
+  let bankAccounts: { id: string; bank_name: string; account_name: string | null; currency_id: string | null; agency_id: string | null; currency: string | null }[] = []
+  if (permissions.correctPayment) {
+    const { data } = await service
+      .from("bank_accounts")
+      .select("id, bank_name, account_name, currency_id, agency_id, currency:currencies(code)")
+      .eq("is_active", true)
+      .order("bank_name")
+    bankAccounts = (data ?? []).map((a) => ({
+      id: a.id as string,
+      bank_name: a.bank_name as string,
+      account_name: (a.account_name as string | null) ?? null,
+      currency_id: (a.currency_id as string | null) ?? null,
+      agency_id: (a.agency_id as string | null) ?? null,
+      currency: one<{ code?: string }>(a.currency)?.code ?? null,
+    }))
+  }
+
   return NextResponse.json({
     legacy: isLegacy,
     payments: payRows,
@@ -76,6 +95,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     permissions,
     staffDates,
     missingLineBanks,
+    bankAccounts,
   })
 }
 
@@ -108,13 +128,30 @@ interface StaffDateRow {
   currency: string | null
   amount: number | null
   movement_date: string | null
+  bank_account_id: string | null
+  currency_id: string | null
+  agency_id: string | null
   corrected: boolean
   can_revert: boolean
+  // "payment": la última corrección fue "Corregir pago"; "date": una corrección de fecha anterior.
+  revert_kind: "payment" | "date" | null
 }
 
 const one = <T,>(v: unknown): T | null => (Array.isArray(v) ? (v[0] ?? null) : ((v as T) ?? null))
 
-// Fecha y monto por colaborador para el botón "Corregir fecha".
+const STAFF_CORRECTION_ACTIONS = [
+  "payment_corrected",
+  "payment_correction_reverted",
+  "payment_date_set",
+  "payment_date_corrected",
+  "payment_date_reverted",
+  "staff_payment_date_split",
+  "staff_payment_date_unsplit",
+  "bank_movement_account_corrected",
+  "bank_movement_account_reverted",
+]
+
+// Fecha, banco y monto por colaborador para el botón "Corregir pago".
 // Esquema anterior: solo colaboradores con línea en el desglose (o ya separados).
 function buildStaffDates(
   legacy: boolean,
@@ -128,8 +165,20 @@ function buildStaffDates(
     return e ? `${e.staff?.first_name ?? ""} ${e.staff?.last_name ?? ""}`.replace(/\s+/g, " ").trim() : "Colaborador"
   }
   const bankOf = (m: MovementLite) => {
-    const acct = one<{ bank_name?: string; currency?: unknown }>(m.bank_account)
-    return { bank: acct?.bank_name ?? null, code: one<{ code?: string }>(acct?.currency)?.code ?? null }
+    const acct = one<{ id?: string; bank_name?: string; agency_id?: string | null; currency_id?: string | null; currency?: unknown }>(
+      m.bank_account,
+    )
+    return {
+      bank: acct?.bank_name ?? null,
+      code: one<{ code?: string }>(acct?.currency)?.code ?? null,
+      account: { bank_account_id: acct?.id ?? null, currency_id: acct?.currency_id ?? null, agency_id: acct?.agency_id ?? null },
+    }
+  }
+  // El audit viene del más reciente al más antiguo.
+  const lastAction = new Map<string, string>()
+  for (const a of audit) {
+    if (!a.staff_id || lastAction.has(a.staff_id) || !STAFF_CORRECTION_ACTIONS.includes(a.action)) continue
+    lastAction.set(a.staff_id, a.action)
   }
   const rows: StaffDateRow[] = []
   const missingLineBanks: string[] = []
@@ -137,9 +186,11 @@ function buildStaffDates(
   if (legacy) {
     for (const m of movements) {
       if (m.source_type !== "payroll_period") continue
-      const { bank, code } = bankOf(m)
+      const { bank, code, account } = bankOf(m)
       const items = Array.isArray(m.breakdown?.items) ? m.breakdown!.items! : []
       if (m.staff_id) {
+        const last = lastAction.get(m.staff_id)
+        const kind = last === "payment_corrected" ? "payment" : last === "staff_payment_date_split" ? "date" : null
         rows.push({
           key: m.id,
           staff_id: m.staff_id,
@@ -148,8 +199,10 @@ function buildStaffDates(
           currency: code,
           amount: Number(m.amount),
           movement_date: m.movement_date,
+          ...account,
           corrected: true,
-          can_revert: true,
+          can_revert: kind !== null,
+          revert_kind: kind,
         })
         continue
       }
@@ -167,24 +220,22 @@ function buildStaffDates(
           currency: code,
           amount: Number(it.amount),
           movement_date: m.movement_date,
+          ...account,
           corrected: false,
           can_revert: false,
+          revert_kind: null,
         })
       }
     }
   } else {
     const movById = new Map(movements.map((m) => [m.id, m]))
-    const lastDateAction = new Map<string, string>()
-    for (const a of audit) {
-      if (!a.staff_id || lastDateAction.has(a.staff_id)) continue
-      if (["payment_date_set", "payment_date_corrected", "payment_date_reverted"].includes(a.action))
-        lastDateAction.set(a.staff_id, a.action)
-    }
+    const noAccount = { bank_account_id: null, currency_id: null, agency_id: null }
     for (const p of payments) {
       if (!p.actual_payment_date || p.status === "cancelled") continue
       const m = p.bank_movement_id ? movById.get(p.bank_movement_id) : undefined
-      const { bank, code } = m ? bankOf(m) : { bank: null, code: null }
-      const last = lastDateAction.get(p.staff_id)
+      const { bank, code, account } = m ? bankOf(m) : { bank: null, code: null, account: noAccount }
+      const last = lastAction.get(p.staff_id)
+      const kind = last === "payment_corrected" ? "payment" : last === "payment_date_corrected" ? "date" : null
       rows.push({
         key: p.staff_id,
         staff_id: p.staff_id,
@@ -193,8 +244,10 @@ function buildStaffDates(
         currency: code,
         amount: m ? Number(m.amount) : null,
         movement_date: p.actual_payment_date,
-        corrected: last === "payment_date_corrected",
-        can_revert: last === "payment_date_corrected",
+        ...account,
+        corrected: kind !== null || last === "bank_movement_account_corrected",
+        can_revert: kind !== null,
+        revert_kind: kind,
       })
     }
   }
@@ -295,6 +348,58 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           else results.push({ staffId, mode: (data as { mode?: string } | null)?.mode })
         }
         return NextResponse.json({ results })
+      }
+
+      // "Corregir pago": fecha y/o banco de uno o varios colaboradores. Solo superadmin y
+      // finanzas; nunca cambia montos (la función de la base lo verifica).
+      case "correct_staff_payment": {
+        if (!canCorrectPaidPayment(actor.roleName)) return bad("Solo superadmin y finanzas pueden corregir pagos", 403)
+        const rawDate = typeof body.date === "string" ? body.date : ""
+        if (rawDate && (!DATE_RE.test(rawDate) || Number.isNaN(Date.parse(rawDate)))) return bad("Fecha inválida")
+        const bankAccountId = body.bankAccountId == null || body.bankAccountId === "" ? null : body.bankAccountId
+        if (bankAccountId !== null && !isUuid(bankAccountId)) return bad("Cuenta inválida")
+        if (!rawDate && !bankAccountId) return bad("Indica la nueva fecha o el nuevo banco")
+        const staffIds: string[] = Array.isArray(body.staffIds)
+          ? Array.from(new Set<string>(body.staffIds.filter(isUuid))).slice(0, 500)
+          : []
+        if (staffIds.length === 0) return bad("Sin colaboradores")
+        const reason = cleanReason(body.reason)
+        if (reason.length < 5) return bad("El motivo debe tener al menos 5 caracteres")
+        const actorName = cleanName(body.actorName)
+        if (actorName.length < 3) return bad("Escribe el nombre de quien hace el cambio")
+        const results: { staffId: string; mode?: string; error?: string }[] = []
+        for (const staffId of staffIds) {
+          const { data, error } = await service.rpc("payroll_correct_staff_payment", {
+            p_period: id,
+            p_staff: staffId,
+            p_date: rawDate || null,
+            p_bank_account: bankAccountId,
+            p_reason: reason,
+            p_actor_name: actorName,
+            p_user: userId,
+          })
+          if (error) results.push({ staffId, error: error.message })
+          else results.push({ staffId, mode: (data as { mode?: string } | null)?.mode })
+        }
+        return NextResponse.json({ results })
+      }
+
+      case "revert_staff_payment": {
+        if (!canCorrectPaidPayment(actor.roleName)) return bad("Solo superadmin y finanzas pueden revertir pagos", 403)
+        if (!isUuid(body.staffId)) return bad("Colaborador inválido")
+        const reason = cleanReason(body.reason)
+        if (reason.length < 5) return bad("El motivo debe tener al menos 5 caracteres")
+        const actorName = cleanName(body.actorName)
+        if (actorName.length < 3) return bad("Escribe el nombre de quien hace el cambio")
+        const { data, error } = await service.rpc("payroll_revert_staff_payment", {
+          p_period: id,
+          p_staff: body.staffId,
+          p_reason: reason,
+          p_actor_name: actorName,
+          p_user: userId,
+        })
+        if (error) return bad(error.message)
+        return NextResponse.json(data)
       }
 
       case "revert_staff_date": {
