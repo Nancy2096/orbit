@@ -47,7 +47,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import * as XLSX from "xlsx"
-import { syncExpenseBankMovement, EXPENSE_MOVEMENT_SOURCE } from "@/lib/expense-bank-movement"
+import { syncExpenseBankMovement, deleteExpensesWithMovements } from "@/lib/expense-bank-movement"
 import { bankAccountGroupKey } from "@/lib/bank-account-identity"
 import {
   PAYMENT_RECEIPT_ACCEPT,
@@ -1484,12 +1484,11 @@ const fetchApproversForStaff = async (staffId: string, _agencyId: string) => {
 
   const handleDeleteExpense = async (id: string) => {
     if (!confirm("¿Estás seguro de eliminar este gasto?")) return
-    await supabase
-      .from("bank_movements")
-      .delete()
-      .eq("source_type", EXPENSE_MOVEMENT_SOURCE)
-      .eq("source_id", id)
-    await supabase.from("expenses").delete().eq("id", id)
+    try {
+      await deleteExpensesWithMovements([id])
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "No se pudo eliminar el gasto")
+    }
     fetchExpenses()
   }
 

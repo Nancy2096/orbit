@@ -7,7 +7,7 @@ import { createClient } from "@/lib/supabase/client"
 import { FinanceHistory } from "@/components/finance/finance-history"
 import { PaymentDateDialog, PaymentDateField, getPaymentDateError } from "@/components/finance/payment-date-dialog"
 import { formatDateOnly, todayInMexicoCity } from "@/lib/date-mx"
-import { EXPENSE_MOVEMENT_SOURCE } from "@/lib/expense-bank-movement"
+import { deleteExpensesWithMovements } from "@/lib/expense-bank-movement"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
@@ -598,22 +598,8 @@ if (!formData.agency_id || !formData.vendor_id || !formData.client_id || !formDa
     )
 
     if (expenseIds.length > 0) {
-      // La salida bancaria del gasto apunta a él por source_id y no tiene FK:
-      // si no se borra aquí, queda un movimiento huérfano en Bancos.
-      const { error: movementError } = await supabase
-        .from("bank_movements")
-        .delete()
-        .eq("source_type", EXPENSE_MOVEMENT_SOURCE)
-        .in("source_id", expenseIds)
-      if (movementError) {
-        console.error("Error deleting expense bank movement:", movementError)
-        throw new Error("No se pudo eliminar la salida bancaria del gasto relacionado")
-      }
-      const { error: expenseError } = await supabase.from("expenses").delete().in("id", expenseIds)
-      if (expenseError) {
-        console.error("Error deleting related expense:", expenseError)
-        throw new Error("No se pudo eliminar el gasto relacionado")
-      }
+      // El servidor borra el gasto y su salida bancaria (apunta por source_id, sin FK).
+      await deleteExpensesWithMovements(expenseIds)
     }
 
     const { data: linkedInvoices } = await supabase
