@@ -53,6 +53,14 @@ export async function POST(request: Request) {
     return apiError("Para registrar la comisión como gasto escribe el monto de la comisión")
   }
 
+  const feeChargedTo = body.fee_charged_to ?? "origin"
+  if (feeChargedTo !== "origin" && feeChargedTo !== "destination") {
+    return apiError("Elige si la comisión se descuenta de la cuenta origen o de la destino")
+  }
+  if (feeChargedTo === "destination" && feeAmount >= toAmount) {
+    return apiError("La comisión en la cuenta destino debe ser menor que el monto que entra")
+  }
+
   const reference = optionalText(body.reference, 200)
   const description = optionalText(body.description, 500)
   if (reference === undefined) return apiError("Referencia inválida (máximo 200 caracteres)")
@@ -77,6 +85,8 @@ export async function POST(request: Request) {
     p_user_id: admin.userId,
     p_user_name: admin.userName,
     p_expense_staff_id: feeAsExpense ? expenseStaffId : null,
+    // Solo se envía en destino: así "origen" sigue funcionando con la función anterior.
+    ...(feeChargedTo === "destination" ? { p_fee_charged_to: feeChargedTo } : {}),
   })
   if (error) {
     const known = error.code === "P0001" || error.code === "23514"

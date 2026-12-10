@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 
@@ -79,6 +80,10 @@ const money = (value: number, code?: string) =>
 
 const EMPTY = { from: "", to: "", fromAmount: "", toAmount: "", fee: "", date: today(), reference: "", description: "" }
 
+type FeeSide = "origin" | "destination"
+
+const isPayoneer = (a?: TransferAccount) => Boolean(a && /payoneer/i.test(a.bank_name))
+
 export function BankTransferDialog({
   open,
   onOpenChange,
@@ -93,6 +98,7 @@ export function BankTransferDialog({
   const [confirmInter, setConfirmInter] = useState(false)
   const [feeAsExpense, setFeeAsExpense] = useState(false)
   const [responsible, setResponsible] = useState(SELF)
+  const [feeSideChoice, setFeeSideChoice] = useState<FeeSide | null>(null)
   const { data: staff, error: staffError } = useSWR(
     open && feeAsExpense ? "bank-transfer-responsible-staff" : null,
     loadResponsibleStaff,
@@ -112,12 +118,16 @@ export function BankTransferDialog({
   const fromAmount = Number(form.fromAmount)
   const toAmount = sameCurrency ? fromAmount : Number(form.toAmount)
   const fee = form.fee === "" ? 0 : Number(form.fee)
+  const feeSide: FeeSide = feeSideChoice ?? (isPayoneer(from) && isPayoneer(to) ? "destination" : "origin")
+  const feeAccount = feeSide === "destination" ? to : from
+  const feeTooHigh = feeSide === "destination" && fee > 0 && toAmount > 0 && fee >= toAmount
   const valid =
     from &&
     to &&
     fromAmount > 0 &&
     toAmount > 0 &&
     fee >= 0 &&
+    !feeTooHigh &&
     form.date &&
     (!interAgency || confirmInter)
 
@@ -130,6 +140,7 @@ export function BankTransferDialog({
       setConfirmInter(false)
       setFeeAsExpense(false)
       setResponsible(SELF)
+      setFeeSideChoice(null)
     }
     onOpenChange(next)
   }
@@ -147,6 +158,7 @@ export function BankTransferDialog({
           from_amount: fromAmount,
           to_amount: toAmount,
           fee_amount: fee,
+          fee_charged_to: fee > 0 ? feeSide : "origin",
           transfer_date: form.date,
           reference: form.reference,
           description: form.description,
@@ -204,6 +216,7 @@ export function BankTransferDialog({
                         bankAccountGroupKey(current, current.currency_id) === bankAccountGroupKey(next, next.currency_id))
                     update({ from: v, ...(clash ? { to: "" } : {}) })
                     setConfirmInter(false)
+                    setFeeSideChoice(null)
                   }}
                 >
                   <SelectTrigger id="transfer-from" className="w-full">
@@ -226,6 +239,7 @@ export function BankTransferDialog({
                   onValueChange={(v) => {
                     update({ to: v })
                     setConfirmInter(false)
+                    setFeeSideChoice(null)
                   }}
                   disabled={!form.from}
                 >
@@ -324,14 +338,44 @@ export function BankTransferDialog({
             </div>
 
             {fee > 0 ? (
+              <fieldset className="flex flex-col gap-2">
+                <legend className="mb-2 text-sm font-medium">La comisión se descuenta de</legend>
+                <RadioGroup
+                  value={feeSide}
+                  onValueChange={(v) => setFeeSideChoice(v as FeeSide)}
+                  className="grid gap-2 sm:grid-cols-2"
+                >
+                  <label className="flex items-center gap-2 text-sm">
+                    <RadioGroupItem value="origin" id="fee-side-origin" />
+                    {`Origen${from ? ` · ${from.bank_name.trim()}` : ""}`}
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <RadioGroupItem value="destination" id="fee-side-destination" />
+                    {`Destino${to ? ` · ${to.bank_name.trim()}` : ""}`}
+                  </label>
+                </RadioGroup>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {feeSide === "destination"
+                    ? `La salida de comisión se registra en la cuenta destino, en ${to?.currency?.code ?? "su moneda"} y con la misma fecha.`
+                    : `La salida de comisión se registra en la cuenta origen, en ${from?.currency?.code ?? "su moneda"} y con la misma fecha.`}
+                  {isPayoneer(from) && isPayoneer(to) ? " Payoneer cobra la comisión en la cuenta destino." : ""}
+                </p>
+                {feeTooHigh ? (
+                  <p className="text-xs text-destructive">La comisión debe ser menor que el monto que entra.</p>
+                ) : null}
+              </fieldset>
+            ) : null}
+
+            {fee > 0 ? (
               <div className="flex flex-col gap-1">
                 <label className="flex items-center gap-2 text-sm">
                   <Checkbox checked={feeAsExpense} onCheckedChange={(v) => setFeeAsExpense(v === true)} />
                   Registrar la comisión también como gasto
                 </label>
                 <p className="pl-6 text-xs leading-relaxed text-muted-foreground">
-                  Crea un gasto pagado en &quot;Comisiones bancarias&quot; ligado a este traspaso. No crea otro
-                  movimiento bancario. Si anulas el traspaso, el gasto se cancela.
+                  Crea un gasto pagado en &quot;Comisiones bancarias&quot; ligado a este traspaso
+                  {feeAccount ? `, en ${feeAccount.bank_name.trim()} (${feeAccount.agency?.name ?? "sin agencia"})` : ""}.
+                  No crea otro movimiento bancario. Si anulas el traspaso, el gasto se cancela.
                 </p>
                 {feeAsExpense ? (
                   <div className="flex flex-col gap-2 pl-6 pt-2">
@@ -380,13 +424,29 @@ export function BankTransferDialog({
 
             {from && to && fromAmount > 0 && toAmount > 0 ? (
               <div className="rounded-md bg-muted p-3 text-sm leading-relaxed">
-                <p>
-                  Sale de {from.bank_name.trim()}: {money(fromAmount + (fee > 0 ? fee : 0), from.currency?.code)}
-                  {fee > 0 ? ` (incluye ${money(fee, from.currency?.code)} de comisión)` : ""}
-                </p>
-                <p>
-                  Entra a {to.bank_name.trim()}: {money(toAmount, to.currency?.code)}
-                </p>
+                {feeSide === "destination" ? (
+                  <>
+                    <p>
+                      Sale de {from.bank_name.trim()}: {money(fromAmount, from.currency?.code)}
+                    </p>
+                    <p>
+                      Entra a {to.bank_name.trim()}: {money(toAmount - (fee > 0 ? fee : 0), to.currency?.code)}
+                      {fee > 0
+                        ? ` (${money(toAmount, to.currency?.code)} menos ${money(fee, to.currency?.code)} de comisión)`
+                        : ""}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p>
+                      Sale de {from.bank_name.trim()}: {money(fromAmount + (fee > 0 ? fee : 0), from.currency?.code)}
+                      {fee > 0 ? ` (incluye ${money(fee, from.currency?.code)} de comisión)` : ""}
+                    </p>
+                    <p>
+                      Entra a {to.bank_name.trim()}: {money(toAmount, to.currency?.code)}
+                    </p>
+                  </>
+                )}
               </div>
             ) : null}
           </div>
