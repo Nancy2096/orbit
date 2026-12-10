@@ -110,7 +110,9 @@ export async function computeStaffMovement(service: Service, period: PeriodRow, 
     .select("payroll_bank_name")
     .eq("id", staffId)
     .maybeSingle()
-  const bankName = String(entry.staff?.payroll_bank_name || staffRow?.payroll_bank_name || "").trim()
+  // El banco de origen vigente del colaborador manda; el de la foto puede estar
+  // desactualizado y solo se usa si hoy no tiene banco capturado.
+  const bankName = String(staffRow?.payroll_bank_name || entry.staff?.payroll_bank_name || "").trim()
   if (!bankName) return { missing: "Sin banco de origen" as const }
 
   const [{ data: accounts }, { data: currencies }] = await Promise.all([
