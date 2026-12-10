@@ -41,9 +41,12 @@ import {
   Download,
   FileSpreadsheet,
   FileCode,
+  ArrowLeftRight,
+  Undo2,
 } from "lucide-react"
 import { toast } from "sonner"
 import { PayrollMovementDialog, type PayrollMovementTarget } from "@/components/finance/payroll-movement-dialog"
+import { BankTransferDialog, VoidBankTransferDialog } from "@/components/finance/bank-transfer-dialog"
 import * as XLSX from "xlsx"
 
 const SOURCE_LABELS: Record<Movement["source"], string> = {
@@ -159,6 +162,7 @@ interface Movement {
   deletable: boolean
   payrollPeriodId?: string | null
   agencyName?: string | null
+  transferId?: string | null
 }
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -166,6 +170,8 @@ const CATEGORY_LABELS: Record<string, string> = {
   gasto: "Gasto",
   manual: "Manual",
   transferencia: "Transferencia",
+  traspaso: "Traspaso",
+  comision_bancaria: "Comisión bancaria",
   cobro: "Cobro de factura",
   capital: "Capital",
   otro: "Otro",
@@ -202,6 +208,8 @@ function MovementsContent() {
   const [onlyMissingOrigin, setOnlyMissingOrigin] = useState(false)
   const [showDialog, setShowDialog] = useState(false)
   const [payrollTarget, setPayrollTarget] = useState<PayrollMovementTarget | null>(null)
+  const [showTransfer, setShowTransfer] = useState(false)
+  const [voidTransferId, setVoidTransferId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState({
     bank_account_id: "",
@@ -294,10 +302,17 @@ function MovementsContent() {
       }
       return rows
     }
-    const [expenseRows, payrollRows] = await Promise.all([
+    const transferAccount = (fk: string) => `bank_accounts!bank_transfers_${fk}_fkey(bank_name, agency:agencies(name))`
+    const [expenseRows, payrollRows, transferRows] = await Promise.all([
       fetchByIds("expenses", "id, expense_number, third_party_payment_id, agency:agencies(name)", sourceIdsOf("expense")),
       fetchByIds("payroll_periods", "id, period_name", sourceIdsOf("payroll_period")),
+      fetchByIds(
+        "bank_transfers",
+        `id, is_inter_agency, from_account_id, from_account:${transferAccount("from_account_id")}, to_account:${transferAccount("to_account_id")}`,
+        sourceIdsOf("bank_transfer"),
+      ),
     ])
+    const transferById = transferRows ? new Map(transferRows.map((t) => [t.id as string, t])) : null
     const pctIds = [
       ...new Set((expenseRows || []).map((e) => e.third_party_payment_id as string | null).filter(Boolean)),
     ] as string[]
@@ -337,6 +352,24 @@ function MovementsContent() {
           missing: false,
         }
       }
+      if (sourceType === "bank_transfer" && sourceId) {
+        const transfer = transferById?.get(sourceId)
+        if (!transfer) return { kind: "Traspaso", label: fallbackRef || "Traspaso", href: null, missing: false }
+        const isOrigin = transfer.from_account_id === m.bank_account_id
+        const rawOther = isOrigin ? transfer.to_account : transfer.from_account
+        const other = (Array.isArray(rawOther) ? rawOther[0] : rawOther) as
+          | { bank_name?: string; agency?: { name?: string } | { name?: string }[] | null }
+          | null
+        const otherAgency = Array.isArray(other?.agency) ? other?.agency[0] : other?.agency
+        return {
+          kind: transfer.is_inter_agency ? "Traspaso entre agencias" : "Traspaso",
+          label: `${isOrigin ? "Hacia" : "Desde"} ${other?.bank_name?.trim() || "otra cuenta"}`,
+          href: null,
+          missing: false,
+          agencyName: otherAgency?.name ?? null,
+          detail: m.category === "comision_bancaria" ? "Comisión bancaria del traspaso" : null,
+        }
+      }
       return null
     }
 
@@ -351,9 +384,13 @@ function MovementsContent() {
       reference: (m.reference as string) ?? null,
       movement_date: m.movement_date as string,
       source: "bank",
-      deletable: (m.category as string) !== "nomina" && (m.source_type as string) !== "expense",
+      deletable:
+        (m.category as string) !== "nomina" &&
+        (m.source_type as string) !== "expense" &&
+        (m.source_type as string) !== "bank_transfer",
       payrollPeriodId:
         (m.source_type as string) === "payroll_period" ? ((m.source_id as string) ?? null) : null,
+      transferId: (m.source_type as string) === "bank_transfer" ? ((m.source_id as string) ?? null) : null,
     }))
 
     const paymentMovs: Movement[] = ((payRes.data as Record<string, unknown>[]) || []).map((p) => {
@@ -670,7 +707,17 @@ function MovementsContent() {
   const movementVisibility = useColumnVisibility("bank-movements", movementColumns)
 
   const renderMovementActions = (m: Movement) =>
-    m.deletable ? (
+    m.transferId ? (
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={() => setVoidTransferId(m.transferId ?? null)}
+        aria-label="Anular traspaso"
+        title="Anular traspaso"
+      >
+        <Undo2 className="h-4 w-4 text-muted-foreground" />
+      </Button>
+    ) : m.deletable ? (
       <Button variant="ghost" size="icon" onClick={() => handleDelete(m)} aria-label="Eliminar movimiento">
         <Trash2 className="h-4 w-4 text-muted-foreground" />
       </Button>
@@ -809,10 +856,16 @@ function MovementsContent() {
           </div>
         </div>
         {canManage && (
-          <Button onClick={openDialog}>
-            <Plus className="h-4 w-4" />
-            Registrar movimiento
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setShowTransfer(true)}>
+              <ArrowLeftRight className="h-4 w-4" />
+              Traspaso entre cuentas
+            </Button>
+            <Button onClick={openDialog}>
+              <Plus className="h-4 w-4" />
+              Registrar movimiento
+            </Button>
+          </div>
         )}
       </div>
 
@@ -1118,6 +1171,15 @@ function MovementsContent() {
         onOpenChange={(open) => {
           if (!open) setPayrollTarget(null)
         }}
+      />
+
+      <BankTransferDialog open={showTransfer} onOpenChange={setShowTransfer} onSaved={load} />
+      <VoidBankTransferDialog
+        transferId={voidTransferId}
+        onOpenChange={(open) => {
+          if (!open) setVoidTransferId(null)
+        }}
+        onVoided={load}
       />
     </div>
   )
