@@ -46,6 +46,26 @@ async function loadAccounts(): Promise<TransferAccount[]> {
   }))
 }
 
+interface ResponsibleStaff {
+  id: string
+  first_name: string
+  last_name: string
+  position: string | null
+}
+
+const SELF = "self"
+
+async function loadResponsibleStaff(): Promise<ResponsibleStaff[]> {
+  const { data, error } = await createClient()
+    .from("staff")
+    .select("id, first_name, last_name, position")
+    .eq("is_active", true)
+    .eq("employment_status", "active")
+    .order("first_name")
+  if (error) throw new Error(error.message)
+  return (data ?? []) as ResponsibleStaff[]
+}
+
 const today = () => {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
@@ -72,6 +92,11 @@ export function BankTransferDialog({
   const [form, setForm] = useState(EMPTY)
   const [confirmInter, setConfirmInter] = useState(false)
   const [feeAsExpense, setFeeAsExpense] = useState(false)
+  const [responsible, setResponsible] = useState(SELF)
+  const { data: staff, error: staffError } = useSWR(
+    open && feeAsExpense ? "bank-transfer-responsible-staff" : null,
+    loadResponsibleStaff,
+  )
   const [saving, setSaving] = useState(false)
 
   const byId = useMemo(() => new Map((accounts ?? []).map((a) => [a.id, a])), [accounts])
@@ -104,6 +129,7 @@ export function BankTransferDialog({
       setForm({ ...EMPTY, date: today() })
       setConfirmInter(false)
       setFeeAsExpense(false)
+      setResponsible(SELF)
     }
     onOpenChange(next)
   }
@@ -126,6 +152,7 @@ export function BankTransferDialog({
           description: form.description,
           confirm_inter_agency: confirmInter,
           fee_as_expense: fee > 0 && feeAsExpense,
+          expense_staff_id: fee > 0 && feeAsExpense && responsible !== SELF ? responsible : null,
         }),
       })
       const result = await response.json().catch(() => ({}))
@@ -306,6 +333,32 @@ export function BankTransferDialog({
                   Crea un gasto pagado en &quot;Comisiones bancarias&quot; ligado a este traspaso. No crea otro
                   movimiento bancario. Si anulas el traspaso, el gasto se cancela.
                 </p>
+                {feeAsExpense ? (
+                  <div className="flex flex-col gap-2 pl-6 pt-2">
+                    <Label htmlFor="transfer-expense-staff">Responsable del gasto</Label>
+                    <Select value={responsible} onValueChange={setResponsible}>
+                      <SelectTrigger id="transfer-expense-staff" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={SELF}>Mi ficha en Personal</SelectItem>
+                        {(staff ?? []).map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            {`${s.first_name} ${s.last_name}`.trim()}
+                            {s.position ? ` · ${s.position}` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {staffError ? (
+                      <p className="text-xs text-destructive">No se pudo cargar Personal; se usará tu ficha.</p>
+                    ) : (
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        Si tu usuario no tiene ficha activa en Personal, elige a quien responde por el gasto.
+                      </p>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 

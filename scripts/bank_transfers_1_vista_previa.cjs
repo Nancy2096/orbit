@@ -66,9 +66,10 @@ async function expectError(caso, sql, params, match) {
 }
 
 const CREATE_ARGS = "$1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10::boolean,$11::uuid"
-const CREATE = `select public.bank_transfer_create(${CREATE_ARGS},'Vista previa') id`
-// Parámetros 10 (comisión como gasto) y 11 (usuario) son opcionales en las pruebas.
-const pad = (p) => [...p.slice(0, 9), p[9] ?? false, p[10] ?? null]
+const STAFF_ARG = "$12::uuid"
+const CREATE = `select public.bank_transfer_create(${CREATE_ARGS},'Vista previa',${STAFF_ARG}) id`
+// Parámetros 10 (comisión como gasto), 11 (usuario) y 12 (responsable) son opcionales en las pruebas.
+const pad = (p) => [...p.slice(0, 9), p[9] ?? false, p[10] ?? null, p[11] ?? null]
 const createOne = (p) => one(CREATE, pad(p))
 
 ;(async () => {
@@ -188,6 +189,28 @@ const createOne = (p) => one(CREATE, pad(p))
       [usdA4R, pesosA4R, 100, 1790, 2, today, null, null, false, true, null],
       /Personal/,
     )
+    const inactiveStaff = await one(`select id from staff where employment_status <> 'active' or is_active is false order by id limit 1`)
+    if (inactiveStaff) {
+      await expectError(
+        "Rechaza un responsable que no está activo en Personal",
+        CREATE,
+        [usdA4R, pesosA4R, 100, 1790, 2, today, null, null, false, true, null, inactiveStaff.id],
+        /no está activo/,
+      )
+    }
+    const chosenStaff = (
+      await one(`select id from staff where employment_status = 'active' and is_active is not false and user_id is null order by id limit 1`) ??
+      (await one(`select id from staff where employment_status = 'active' and is_active is not false order by id limit 1`))
+    ).id
+    await q("savepoint s")
+    const tChosen = (await createOne([usdA4R, pesosA4R, 100, 1790, 2, today, null, null, false, true, null, chosenStaff])).id
+    const eChosen = await one(`select requested_by_id, approved_by_id, approver_id from expenses where bank_transfer_id=$1`, [tChosen])
+    log(
+      "Sin ficha propia, registra el gasto con el responsable elegido",
+      eChosen?.requested_by_id === chosenStaff && eChosen?.approved_by_id === chosenStaff && eChosen?.approver_id === chosenStaff,
+      eChosen ? `responsable ${eChosen.requested_by_id}` : "no se creó el gasto",
+    )
+    await q("rollback to savepoint s")
     const expensesBefore = (await one(`select count(*)::int n from expenses`)).n
     const usdBefore = await balance(usdA4R)
     const t7 = (await createOne([usdA4R, pesosA4R, 100, 1790, 2, today, "PAYO-1", null, false, true, staffUser])).id
@@ -278,7 +301,7 @@ const createOne = (p) => one(CREATE, pad(p))
     for (const role of ["authenticated", "anon"]) {
       await expectError(
         `${role} no puede ejecutar bank_transfer_create`,
-        `set local role ${role}; ${CREATE.replace(CREATE_ARGS, `'${pesosA4R}','${naranjaA4R}',1,1,0,current_date,null,null,false,false,null`)}`,
+        `set local role ${role}; ${CREATE.replace(CREATE_ARGS, `'${pesosA4R}','${naranjaA4R}',1,1,0,current_date,null,null,false,false,null`).replace(STAFF_ARG, "null::uuid")}`,
         [],
         /permission denied/,
       )

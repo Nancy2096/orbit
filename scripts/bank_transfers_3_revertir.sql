@@ -25,6 +25,7 @@ delete from public.expense_categories c
    and not exists (select 1 from public.expenses e where e.category_id = c.id);
 
 drop function if exists public.bank_transfer_void(uuid, text, uuid, text);
+drop function if exists public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text, uuid);
 drop function if exists public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text);
 drop function if exists public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, uuid, text);
 drop function if exists public.expenses_guard_transfer_fee();

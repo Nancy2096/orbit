@@ -58,6 +58,11 @@ export async function POST(request: Request) {
   if (reference === undefined) return apiError("Referencia inválida (máximo 200 caracteres)")
   if (description === undefined) return apiError("Descripción inválida (máximo 500 caracteres)")
 
+  const expenseStaffId = body.expense_staff_id ?? null
+  if (expenseStaffId !== null && (typeof expenseStaffId !== "string" || !UUID_RE.test(expenseStaffId))) {
+    return apiError("Responsable del gasto inválido")
+  }
+
   const { data, error } = await admin.service.rpc("bank_transfer_create", {
     p_from_account_id: fromId,
     p_to_account_id: toId,
@@ -71,6 +76,7 @@ export async function POST(request: Request) {
     p_fee_as_expense: feeAsExpense,
     p_user_id: admin.userId,
     p_user_name: admin.userName,
+    p_expense_staff_id: feeAsExpense ? expenseStaffId : null,
   })
   if (error) {
     const known = error.code === "P0001" || error.code === "23514"
