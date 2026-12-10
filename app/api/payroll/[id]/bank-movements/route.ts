@@ -8,6 +8,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CODE_RE = /^[A-Z]{3}$/
 const MAX_AMOUNT = 100_000_000
 const TOLERANCE = 0.01
+const RECONCILED_BLOCK_MESSAGE = "Primero deshaz la conciliación de cada colaborador"
 
 const isUuid = (v: unknown): v is string => typeof v === "string" && UUID_RE.test(v)
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status })
@@ -25,6 +26,14 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   const period = await loadPeriod(service, id)
   if (!period) return bad("Nómina no encontrada", 404)
   if (period.status === "paid") return bad("La nómina sigue pagada; no se pueden revertir sus movimientos", 409)
+
+  const { count: reconciled, error: reconError } = await service
+    .from("payroll_staff_payments")
+    .select("staff_id", { count: "exact", head: true })
+    .eq("period_id", id)
+    .eq("status", "reconciled")
+  if (reconError) return bad(reconError.message, 500)
+  if ((reconciled ?? 0) > 0) return bad(RECONCILED_BLOCK_MESSAGE, 409)
 
   const { error } = await service
     .from("bank_movements")

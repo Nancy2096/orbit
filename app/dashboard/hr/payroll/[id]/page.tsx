@@ -1165,8 +1165,24 @@ export default function PayrollDetailPage({
     }
   }
 
+  // Una nómina pagada del esquema nuevo no se recalcula (ni se revierten sus
+  // movimientos) mientras tenga colaboradores conciliados.
+  const blockedByReconciliation = () => {
+    if (period?.status !== "paid") return false
+    if (!recon.data) {
+      toast.error("Espera a que cargue la conciliación de la nómina")
+      return true
+    }
+    if (!recon.data.legacy && recon.data.payments.some((p) => p.status === "reconciled")) {
+      toast.error("Primero deshaz la conciliación de cada colaborador")
+      return true
+    }
+    return false
+  }
+
   const handleCalculatePayroll = async () => {
     if (!period) return
+    if (blockedByReconciliation()) return
     if (!period.tax_config) {
       toast.error("Esta nómina no tiene tasas guardadas. Confírmalas antes de calcular.")
       setShowConfigDialog(true)
@@ -1209,6 +1225,7 @@ export default function PayrollDetailPage({
 
   const runCalculation = async (rate: RateChange) => {
     if (!period) return
+    if (blockedByReconciliation()) return
     setCalculating(true)
     try {
       // Se rearman los renglones desde cero (misma lógica que la vista previa):
@@ -1298,6 +1315,7 @@ export default function PayrollDetailPage({
     manualEditsReplaced: string[],
   ) => {
     if (!period) return
+    if (blockedByReconciliation()) return
     const freshIds = new Set(updatedEntries.map((e) => e.staff_id))
     const excluded = saved
       .filter((e) => !freshIds.has(e.staff_id))

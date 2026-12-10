@@ -161,15 +161,34 @@ async function tryStep(sql, params = []) {
     )
   })
 
-  await tx("Pago de tercero", async () => {
-    const tp = await one(
-      `select t.id, t.payment_number, t.invoice_id, e.id expense_id from third_party_payments t
+  const tpSample = `select t.id, t.payment_number, t.invoice_id, e.id expense_id from third_party_payments t
          join expenses e on e.third_party_payment_id=t.id
         where exists (select 1 from bank_movements m where m.source_type='expense' and m.source_id=e.id)
-        order by t.created_at desc limit 1`,
+        order by t.created_at desc limit 1`
+
+  // Referencia: el flujo anterior borraba el gasto desde el navegador y dejaba la salida.
+  await tx("Pago de tercero (flujo anterior, referencia)", async () => {
+    const tp = await one(tpSample)
+    await tryStep(`delete from expenses where id=$1`, [tp.expense_id])
+    const orphan = await one(`select count(*)::int n from bank_movements where source_type='expense' and source_id=$1`, [
+      tp.expense_id,
+    ])
+    log(
+      "Pago de tercero (flujo anterior, referencia)",
+      orphan.n > 0,
+      `${tp.payment_number}: borrar solo el gasto deja ${orphan.n} movimiento(s) huérfano(s); esto es lo que se corrige`,
     )
+  })
+
+  // Flujo corregido: el gasto se borra por /api/expenses/delete, que quita su
+  // salida bancaria y luego el gasto; se localiza por third_party_payment_id.
+  await tx("Pago de tercero", async () => {
+    const tp = await one(tpSample)
     const total0 = await one(`select count(*)::int n from bank_movements`)
-    const d1 = await tryStep(`delete from expenses where notes ilike $1`, [`%Referencia: ${tp.payment_number}%`])
+    const ids = (await q(`select id from expenses where third_party_payment_id=$1`, [tp.id])).map((r) => r.id)
+    const m1 = await tryStep(`delete from bank_movements where source_type='expense' and source_id = any($1::uuid[])`, [ids])
+    if (!m1.ok) return log("Pago de tercero", false, `no se pudo borrar la salida: ${m1.msg}`)
+    const d1 = await tryStep(`delete from expenses where id = any($1::uuid[])`, [ids])
     if (!d1.ok) return log("Pago de tercero", false, `no se pudo borrar el gasto: ${d1.msg}`)
     if (tp.invoice_id) {
       await tryStep(`delete from invoice_items where invoice_id=$1`, [tp.invoice_id])
@@ -266,11 +285,34 @@ async function tryStep(sql, params = []) {
     )
   })
 
+  // Misma regla que DELETE /api/payroll/[id]/bank-movements y que la página:
+  // con colaboradores conciliados no se revierte ni se recalcula.
+  await tx("Revertir/recalcular nómina conciliada (esquema nuevo)", async () => {
+    const p = await one(`select period_name, status from payroll_periods where id=$1`, [NEW])
+    const movs0 = await one(
+      `select count(*)::int n, coalesce(sum(m.amount),0) s from payroll_staff_payments s join bank_movements m on m.id=s.bank_movement_id where s.period_id=$1`,
+      [NEW],
+    )
+    const rec = await one(`select count(*)::int n from payroll_staff_payments where period_id=$1 and status='reconciled'`, [NEW])
+    const blocked = rec.n > 0
+    if (!blocked) {
+      await q(`update payroll_periods set status='approved' where id=$1`, [NEW])
+      await c.query(`delete from bank_movements where source_type='payroll_period' and source_id=$1`, [NEW])
+    }
+    const movs1 = await one(
+      `select count(*)::int n, coalesce(sum(m.amount),0) s from payroll_staff_payments s join bank_movements m on m.id=s.bank_movement_id where s.period_id=$1`,
+      [NEW],
+    )
+    const st = await one(`select status from payroll_periods where id=$1`, [NEW])
+    log(
+      "Revertir/recalcular nómina conciliada (esquema nuevo)",
+      blocked && st.status === p.status && movs1.n === movs0.n && Number(movs1.s) === Number(movs0.s),
+      `${p.period_name}: ${rec.n} colaboradores conciliados → ${blocked ? "bloqueado con 'Primero deshaz la conciliación de cada colaborador'" : "NO se bloqueó"}; estado sigue '${st.status}'; salidas por colaborador ${movs1.n} por ${Number(movs1.s).toFixed(2)} (antes ${movs0.n} por ${Number(movs0.s).toFixed(2)})`,
+    )
+  })
+
   await tx("Revertir la nómina", async () => {
-    for (const [id, label] of [
-      [LEGACY, "esquema anterior"],
-      [NEW, "esquema nuevo"],
-    ]) {
+    for (const [id, label] of [[LEGACY, "esquema anterior"]]) {
       const p = await one(`select period_name from payroll_periods where id=$1`, [id])
       await q(`update payroll_periods set status='approved' where id=$1`, [id])
       const del = await c.query(`delete from bank_movements where source_type='payroll_period' and source_id=$1`, [id])

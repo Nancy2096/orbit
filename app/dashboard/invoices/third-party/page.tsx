@@ -375,16 +375,17 @@ export default function ThirdPartyPaymentsPage() {
     if (!paymentToDelete) return
     setDeleting(true)
     try {
-      // 1) Eliminar el gasto relacionado. El gasto generado guarda en notes
-      //    una línea "Referencia: <payment_number>", así que lo localizamos por ahí.
-      const { error: expenseError } = await supabase
+      // 1) Eliminar el gasto relacionado y su salida bancaria. El borrado pasa por
+      //    el servidor (/api/expenses/delete) para no dejar movimientos huérfanos.
+      const { data: relatedExpenses, error: expenseLookupError } = await supabase
         .from("expenses")
-        .delete()
-        .ilike("notes", `%Referencia: ${paymentToDelete.payment_number}%`)
-      if (expenseError) {
-        console.error("Error deleting related expense:", expenseError)
-        throw new Error("No se pudo eliminar el gasto relacionado")
+        .select("id")
+        .eq("third_party_payment_id", paymentToDelete.id)
+      if (expenseLookupError) {
+        console.error("Error finding related expense:", expenseLookupError)
+        throw new Error("No se pudo localizar el gasto relacionado")
       }
+      await deleteExpensesWithMovements((relatedExpenses || []).map((e) => e.id as string))
 
       // 2) Eliminar la factura generada (y sus items) si existe.
       if (paymentToDelete.invoice_id) {
