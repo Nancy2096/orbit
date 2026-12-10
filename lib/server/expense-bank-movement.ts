@@ -13,11 +13,13 @@ export async function syncExpenseBankMovementServer(service: SupabaseClient, exp
   const { data: expense, error } = await service
     .from("expenses")
     .select(
-      "id, status, bank_account_id, total_amount, payment_date, expense_number, description, bank_account:bank_accounts(agency_id)",
+      "id, status, bank_account_id, bank_transfer_id, total_amount, payment_date, expense_number, description, bank_account:bank_accounts(agency_id)",
     )
     .eq("id", expenseId)
     .maybeSingle()
   if (error) throw error
+  // La comisión de un traspaso ya salió del banco con el traspaso; este gasto no lleva salida propia.
+  if (expense?.bank_transfer_id) return
 
   const { data: existing, error: existingError } = await service
     .from("bank_movements")

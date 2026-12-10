@@ -15,7 +15,16 @@ const one = async (s, p = []) => (await q(s, p))[0]
 const results = []
 const log = (caso, ok, detalle) => results.push({ caso, ok, detalle })
 
-const TABLES = ["bank_movements", "bank_accounts", "agencies", "payments", "equity_transactions"]
+const TABLES = [
+  "bank_movements",
+  "bank_accounts",
+  "agencies",
+  "payments",
+  "equity_transactions",
+  "expenses",
+  "expense_categories",
+  "expense_folio_counters",
+]
 async function fingerprint() {
   const out = {}
   for (const t of TABLES) {
@@ -46,7 +55,7 @@ const balance = async (id) => Number((await one(`select balance from bank_accoun
 async function expectError(caso, sql, params, match) {
   await q("savepoint s")
   try {
-    await q(sql, params)
+    await q(sql, sql === CREATE ? pad(params) : params)
     await q("release savepoint s")
     log(caso, false, "no lo rechazó")
   } catch (e) {
@@ -56,7 +65,11 @@ async function expectError(caso, sql, params, match) {
   }
 }
 
-const CREATE = `select public.bank_transfer_create($1,$2,$3,$4,$5,$6::date,$7,$8,$9,null,'Vista previa') id`
+const CREATE_ARGS = "$1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10::boolean,$11::uuid"
+const CREATE = `select public.bank_transfer_create(${CREATE_ARGS},'Vista previa') id`
+// Parámetros 10 (comisión como gasto) y 11 (usuario) son opcionales en las pruebas.
+const pad = (p) => [...p.slice(0, 9), p[9] ?? false, p[10] ?? null]
+const createOne = (p) => one(CREATE, pad(p))
 
 ;(async () => {
   await c.connect()
@@ -82,7 +95,7 @@ const CREATE = `select public.bank_transfer_create($1,$2,$3,$4,$5,$6::date,$7,$8
     }
 
     // 1. Misma moneda, misma agencia, con comisión.
-    const t1 = (await one(CREATE, [pesosA4R, naranjaA4R, 1000, 1000, 12.5, today, "REF-1", null, false])).id
+    const t1 = (await createOne([pesosA4R, naranjaA4R, 1000, 1000, 12.5, today, "REF-1", null, false])).id
     const movs1 = await q(
       `select movement_type, category, amount::numeric from bank_movements where source_type='bank_transfer' and source_id=$1 order by movement_type, category`,
       [t1],
@@ -112,12 +125,12 @@ const CREATE = `select public.bank_transfer_create($1,$2,$3,$4,$5,$6::date,$7,$8
       /entre agencias/,
     )
     // 5. Entre agencias confirmado.
-    const t5 = (await one(CREATE, [pesosA4R, naranjaMKT, 250, 250, 0, today, null, null, true])).id
+    const t5 = (await createOne([pesosA4R, naranjaMKT, 250, 250, 0, today, null, null, true])).id
     const r5 = await one(`select is_inter_agency from bank_transfers where id=$1`, [t5])
     const m5 = await one(`select description from bank_movements where source_id=$1 and movement_type='ingreso'`, [t5])
     log("Crea entre agencias confirmado y lo marca", r5.is_inter_agency === true && /entre agencias/.test(m5.description), m5.description)
     // 6. Monedas distintas.
-    const t6 = (await one(CREATE, [pesosA4R, usdA4R, 1800, 100, 0, today, null, null, false])).id
+    const t6 = (await createOne([pesosA4R, usdA4R, 1800, 100, 0, today, null, null, false])).id
     const d6 = Math.round(((await balance(usdA4R)) - b0.usdA4R) * 100) / 100
     log("Crea MXN → USD con montos distintos", d6 === 100, `USD +${d6} por 1800 MXN`)
     await expectError(
@@ -157,11 +170,115 @@ const CREATE = `select public.bank_transfer_create($1,$2,$3,$4,$5,$6::date,$7,$8
       (await balance(naranjaMKT)) === b0.naranjaMKT
     log("Al anular todo, los saldos regresan exactos", back, JSON.stringify(b0))
 
+    // 8b. Comisión también como gasto (USD → MXN, Payoneer-like: 2 USD).
+    const staffUser = (
+      await one(`select s.user_id from staff s join users u on u.id = s.user_id where s.user_id is not null order by s.id limit 1`)
+    ).user_id
+    const cat = await one(`select id, expense_type from expense_categories where agency_id is null and name = 'Comisiones bancarias'`)
+    log("Crea la categoría Comisiones bancarias", Boolean(cat), cat ? `tipo ${cat.expense_type}` : "no existe")
+    await expectError(
+      "Rechaza comisión como gasto sin monto de comisión",
+      CREATE,
+      [usdA4R, pesosA4R, 100, 1790, 0, today, null, null, false, true, staffUser],
+      /escribe el monto/,
+    )
+    await expectError(
+      "Rechaza comisión como gasto si el usuario no tiene ficha en Personal",
+      CREATE,
+      [usdA4R, pesosA4R, 100, 1790, 2, today, null, null, false, true, null],
+      /Personal/,
+    )
+    const expensesBefore = (await one(`select count(*)::int n from expenses`)).n
+    const usdBefore = await balance(usdA4R)
+    const t7 = (await createOne([usdA4R, pesosA4R, 100, 1790, 2, today, "PAYO-1", null, false, true, staffUser])).id
+    const e7 = await one(
+      `select e.id, e.expense_number, e.status, e.approval_status, e.total_amount::numeric t, e.exchange_rate::numeric r,
+              cu.code, ec.name cat, e.bank_account_id = $2 same_bank, e.agency_id = a.agency_id same_agency
+         from expenses e join currencies cu on cu.id = e.currency_id join expense_categories ec on ec.id = e.category_id
+         join bank_accounts a on a.id = $2
+        where e.bank_transfer_id = $1`,
+      [t7, usdA4R],
+    )
+    const movs7 = await q(`select category from bank_movements where source_type='bank_transfer' and source_id=$1`, [t7])
+    const expMovs7 = (await one(`select count(*)::int n from bank_movements where source_type='expense' and source_id=$1`, [e7?.id])).n
+    const d7 = Math.round((usdBefore - (await balance(usdA4R))) * 100) / 100
+    log(
+      "Crea USD → MXN con comisión 2 USD como gasto pagado",
+      e7 &&
+        e7.status === "paid" &&
+        e7.approval_status === "approved" &&
+        Number(e7.t) === 2 &&
+        e7.code === "USD" &&
+        Number(e7.r) === 17.9 &&
+        e7.cat === "Comisiones bancarias" &&
+        e7.same_bank &&
+        e7.same_agency &&
+        /^GAS-\d{4}-\d{5}$/.test(e7.expense_number) &&
+        movs7.length === 3 &&
+        expMovs7 === 0 &&
+        d7 === 102,
+      e7
+        ? `${e7.expense_number} ${e7.status}/${e7.approval_status} ${e7.t} ${e7.code} TC ${e7.r} · ${e7.cat} · movs traspaso ${movs7.length}, movs del gasto ${expMovs7} · USD −${d7}`
+        : "no se creó el gasto",
+    )
+    log("Solo se creó un gasto", (await one(`select count(*)::int n from expenses`)).n === expensesBefore + 1, "")
+    await expectError("Bloquea editar el monto del gasto de comisión", `update expenses set total_amount=5 where id=$1`, [e7.id], /no se edita/)
+    await expectError("Bloquea cambiar el estado del gasto de comisión", `update expenses set status='approved' where id=$1`, [e7.id], /no se edita/)
+    await expectError("Bloquea borrar el gasto de comisión", `delete from expenses where id=$1`, [e7.id], /se anula desde el traspaso/)
+    await expectError("Bloquea desligar el gasto del traspaso", `update expenses set bank_transfer_id=null where id=$1`, [e7.id], /cambiar el traspaso/)
+    await expectError(
+      "Bloquea crear otra salida bancaria para el gasto de comisión",
+      `insert into bank_movements (bank_account_id, movement_type, category, amount, movement_date, source_type, source_id) values ($1,'salida','gasto',2,current_date,'expense',$2)`,
+      [usdA4R, e7.id],
+      /ya está en el movimiento/,
+    )
+    await expectError(
+      "Bloquea crear a mano un gasto ligado a un traspaso",
+      `insert into expenses (agency_id, expense_date, description, amount, total_amount, requested_by_id, bank_transfer_id)
+       select agency_id, current_date, 'x', 1, 1, (select id from staff limit 1), $1 from bank_accounts where id = $2`,
+      [t1, usdA4R],
+      /solo se crea desde/,
+    )
+    await q("savepoint s")
+    let notesOk = true
+    try {
+      await q(`update expenses set notes='Comprobante Payoneer' where id=$1`, [e7.id])
+    } catch {
+      notesOk = false
+    }
+    await q("rollback to savepoint s")
+    log("Permite cambiar notas del gasto de comisión", notesOk, "")
+    await expectError(
+      "authenticated tampoco puede editar el monto del gasto de comisión",
+      `set local role authenticated; update public.expenses set total_amount=5 where id='${e7.id}'`,
+      [],
+      /no se edita/,
+    )
+    const removed7 = (await one(`select public.bank_transfer_void($1,'Prueba comisión',null,'Vista previa') n`, [t7])).n
+    const e7v = await one(`select status, approval_status, rejection_reason from expenses where id=$1`, [e7.id])
+    const h7 = await one(`select history->1->'fee_expenses'->0->>'expense_number' n from bank_transfers where id=$1`, [t7])
+    log(
+      "Anular el traspaso cancela el gasto y regresa el saldo USD",
+      removed7 === 3 &&
+        e7v.status === "rejected" &&
+        e7v.approval_status === "cancelled" &&
+        /Traspaso anulado/.test(e7v.rejection_reason) &&
+        h7.n === e7.expense_number &&
+        (await balance(usdA4R)) === usdBefore,
+      `quitó ${removed7} movimientos · gasto ${e7v.status}/${e7v.approval_status} · historial guarda ${h7.n}`,
+    )
+    await expectError(
+      "Rechaza comisión como gasto si ninguna moneda es MXN",
+      CREATE,
+      [usdA4R, (await one(`select a.id from bank_accounts a join currencies c on c.id=a.currency_id where c.code not in ('MXN') and a.id <> $1 and a.is_active is not false limit 1`, [usdA4R]))?.id ?? usdA4R, 10, 10, 1, today, null, null, true, true, staffUser],
+      /tipo de cambio|misma|física/,
+    )
+
     // 9. Permisos.
     for (const role of ["authenticated", "anon"]) {
       await expectError(
         `${role} no puede ejecutar bank_transfer_create`,
-        `set local role ${role}; ${CREATE.replace("$1,$2,$3,$4,$5,$6::date,$7,$8,$9", `'${pesosA4R}','${naranjaA4R}',1,1,0,current_date,null,null,false`)}`,
+        `set local role ${role}; ${CREATE.replace(CREATE_ARGS, `'${pesosA4R}','${naranjaA4R}',1,1,0,current_date,null,null,false,false,null`)}`,
         [],
         /permission denied/,
       )
@@ -182,7 +299,7 @@ const CREATE = `select public.bank_transfer_create($1,$2,$3,$4,$5,$6::date,$7,$8
     await q("set local role authenticated")
     const visible = (await one(`select count(*)::int n from bank_transfers`)).n
     await q("rollback to savepoint s")
-    log("authenticated puede leer traspasos", visible === 3, `${visible} visibles`)
+    log("authenticated puede leer traspasos", visible === 4, `${visible} visibles`)
   } catch (e) {
     log("Error inesperado", false, e.message)
   } finally {

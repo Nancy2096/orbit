@@ -71,6 +71,7 @@ export function BankTransferDialog({
   const { data: accounts, error, isLoading } = useSWR(open ? "bank-transfer-accounts" : null, loadAccounts)
   const [form, setForm] = useState(EMPTY)
   const [confirmInter, setConfirmInter] = useState(false)
+  const [feeAsExpense, setFeeAsExpense] = useState(false)
   const [saving, setSaving] = useState(false)
 
   const byId = useMemo(() => new Map((accounts ?? []).map((a) => [a.id, a])), [accounts])
@@ -102,6 +103,7 @@ export function BankTransferDialog({
     if (!next) {
       setForm({ ...EMPTY, date: today() })
       setConfirmInter(false)
+      setFeeAsExpense(false)
     }
     onOpenChange(next)
   }
@@ -123,6 +125,7 @@ export function BankTransferDialog({
           reference: form.reference,
           description: form.description,
           confirm_inter_agency: confirmInter,
+          fee_as_expense: fee > 0 && feeAsExpense,
         }),
       })
       const result = await response.json().catch(() => ({}))
@@ -130,7 +133,9 @@ export function BankTransferDialog({
         toast.error(result.error || "No se pudo registrar el traspaso")
         return
       }
-      toast.success("Traspaso registrado")
+      toast.success(
+        fee > 0 && feeAsExpense ? "Traspaso registrado; la comisión quedó como gasto pagado" : "Traspaso registrado",
+      )
       setSaving(false)
       close(false)
       onSaved()
@@ -291,6 +296,19 @@ export function BankTransferDialog({
               </div>
             </div>
 
+            {fee > 0 ? (
+              <div className="flex flex-col gap-1">
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={feeAsExpense} onCheckedChange={(v) => setFeeAsExpense(v === true)} />
+                  Registrar la comisión también como gasto
+                </label>
+                <p className="pl-6 text-xs leading-relaxed text-muted-foreground">
+                  Crea un gasto pagado en &quot;Comisiones bancarias&quot; ligado a este traspaso. No crea otro
+                  movimiento bancario. Si anulas el traspaso, el gasto se cancela.
+                </p>
+              </div>
+            ) : null}
+
             {interAgency ? (
               <div className="flex flex-col gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
                 <p className="flex items-start gap-2 text-sm leading-relaxed">
@@ -382,8 +400,8 @@ export function VoidBankTransferDialog({
         <DialogHeader>
           <DialogTitle>Anular traspaso</DialogTitle>
           <DialogDescription>
-            Se quitan la salida, la entrada y la comisión de este traspaso. El traspaso queda anulado con su
-            historial.
+            Se quitan la salida, la entrada y la comisión de este traspaso. Si la comisión se registró como
+            gasto, ese gasto queda cancelado. El traspaso queda anulado con su historial.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2">

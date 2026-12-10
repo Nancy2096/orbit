@@ -45,6 +45,14 @@ export async function POST(request: Request) {
     return apiError("Montos inválidos: mayores a cero y con máximo dos decimales")
   }
 
+  if (body.fee_as_expense !== undefined && typeof body.fee_as_expense !== "boolean") {
+    return apiError("Opción de gasto de comisión inválida")
+  }
+  const feeAsExpense = body.fee_as_expense === true
+  if (feeAsExpense && feeAmount <= 0) {
+    return apiError("Para registrar la comisión como gasto escribe el monto de la comisión")
+  }
+
   const reference = optionalText(body.reference, 200)
   const description = optionalText(body.description, 500)
   if (reference === undefined) return apiError("Referencia inválida (máximo 200 caracteres)")
@@ -60,6 +68,7 @@ export async function POST(request: Request) {
     p_reference: reference,
     p_description: description,
     p_confirm_inter_agency: body.confirm_inter_agency === true,
+    p_fee_as_expense: feeAsExpense,
     p_user_id: admin.userId,
     p_user_name: admin.userName,
   })

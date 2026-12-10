@@ -1,7 +1,9 @@
 -- Traspasos entre cuentas bancarias (PR B).
--- Crea la tabla bank_transfers, las funciones para crear y anular, y un bloqueo
+-- Crea la tabla bank_transfers, las funciones para crear y anular, un bloqueo
 -- en bank_movements para que nadie edite o borre a mano los movimientos de un
--- traspaso. Solo el servidor (service_role) puede ejecutar las funciones.
+-- traspaso y, opcionalmente, el gasto pagado de la comisión ligado al traspaso
+-- (categoría "Comisiones bancarias", sin crear otro movimiento bancario).
+-- Solo el servidor (service_role) puede ejecutar las funciones.
 -- Vista previa: scripts/bank_transfers_1_vista_previa.cjs (corre esto y revierte).
 -- Reversión: scripts/bank_transfers_3_revertir.sql
 
@@ -55,7 +57,21 @@ drop policy if exists bank_transfers_select on public.bank_transfers;
 create policy bank_transfers_select on public.bank_transfers
   for select to authenticated using (true);
 
--- Bloquea crear, editar o borrar movimientos de traspaso fuera de las funciones.
+-- Categoría global para el gasto de la comisión.
+insert into public.expense_categories (name, description, expense_type, is_active)
+select 'Comisiones bancarias', 'Comisiones que cobra el banco o la plataforma por traspasos', 'financial', true
+ where not exists (
+   select 1 from public.expense_categories
+    where agency_id is null and lower(trim(name)) = 'comisiones bancarias');
+
+-- Gasto de comisión ligado a su traspaso (uno por traspaso).
+alter table public.expenses
+  add column if not exists bank_transfer_id uuid references public.bank_transfers(id) on delete restrict;
+create unique index if not exists uq_expenses_bank_transfer
+  on public.expenses(bank_transfer_id) where bank_transfer_id is not null;
+
+-- Bloquea crear, editar o borrar movimientos de traspaso fuera de las funciones,
+-- y que un gasto de comisión de traspaso genere su propia salida bancaria.
 create or replace function public.bank_movements_guard_transfer()
 returns trigger
 language plpgsql
@@ -71,6 +87,10 @@ begin
   if tg_op in ('INSERT', 'UPDATE') and new.source_type = 'bank_transfer' then
     raise exception 'Los traspasos solo se crean desde Traspaso entre cuentas' using errcode = 'P0001';
   end if;
+  if tg_op in ('INSERT', 'UPDATE') and new.source_type = 'expense' and exists (
+       select 1 from public.expenses e where e.id = new.source_id and e.bank_transfer_id is not null) then
+    raise exception 'La comisión de un traspaso ya está en el movimiento del traspaso' using errcode = 'P0001';
+  end if;
   return coalesce(new, old);
 end
 $$;
@@ -79,6 +99,53 @@ drop trigger if exists trg_10_bank_transfer_guard on public.bank_movements;
 create trigger trg_10_bank_transfer_guard
   before insert or update or delete on public.bank_movements
   for each row execute function public.bank_movements_guard_transfer();
+
+-- El gasto de la comisión solo se crea y se anula desde el traspaso. Se pueden
+-- cambiar notas y comprobantes; montos, moneda, estado, cuenta, fechas y categoría no.
+create or replace function public.expenses_guard_transfer_fee()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if coalesce(current_setting('app.bank_transfer_op', true), '') = 'on' then
+    return coalesce(new, old);
+  end if;
+  if tg_op = 'DELETE' then
+    if old.bank_transfer_id is not null then
+      raise exception 'El gasto de comisión de un traspaso se anula desde el traspaso' using errcode = 'P0001';
+    end if;
+    return old;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.bank_transfer_id is not null then
+      raise exception 'El gasto de comisión solo se crea desde Traspaso entre cuentas' using errcode = 'P0001';
+    end if;
+    return new;
+  end if;
+  if old.bank_transfer_id is distinct from new.bank_transfer_id then
+    raise exception 'No se puede cambiar el traspaso de un gasto' using errcode = 'P0001';
+  end if;
+  if old.bank_transfer_id is not null and (
+       old.amount, old.tax_amount, old.total_amount, old.currency_id, old.exchange_rate,
+       old.status, old.approval_status, old.bank_account_id, old.agency_id, old.category_id,
+       old.expense_date, old.payment_date, old.expense_number)
+     is distinct from (
+       new.amount, new.tax_amount, new.total_amount, new.currency_id, new.exchange_rate,
+       new.status, new.approval_status, new.bank_account_id, new.agency_id, new.category_id,
+       new.expense_date, new.payment_date, new.expense_number) then
+    raise exception 'El gasto de comisión de un traspaso no se edita; anula el traspaso y regístralo de nuevo' using errcode = 'P0001';
+  end if;
+  return new;
+end
+$$;
+
+drop trigger if exists trg_10_transfer_fee_guard on public.expenses;
+create trigger trg_10_transfer_fee_guard
+  before insert or update or delete on public.expenses
+  for each row execute function public.expenses_guard_transfer_fee();
+
+drop function if exists public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, uuid, text);
 
 create or replace function public.bank_transfer_create(
   p_from_account_id uuid,
@@ -90,6 +157,7 @@ create or replace function public.bank_transfer_create(
   p_reference text,
   p_description text,
   p_confirm_inter_agency boolean,
+  p_fee_as_expense boolean,
   p_user_id uuid,
   p_user_name text
 ) returns uuid
@@ -102,10 +170,17 @@ declare
   b public.bank_accounts%rowtype;
   a_agency text;
   b_agency text;
+  a_code text;
+  b_code text;
   v_id uuid;
   v_inter boolean;
   v_fee numeric := coalesce(p_fee_amount, 0);
   v_text text;
+  v_staff uuid;
+  v_category uuid;
+  v_rate numeric;
+  v_folio text;
+  v_expense uuid;
 begin
   if p_from_account_id is null or p_to_account_id is null then
     raise exception 'Elige la cuenta origen y la cuenta destino' using errcode = 'P0001';
@@ -148,6 +223,34 @@ begin
     raise exception 'Confirma que es un traspaso entre agencias' using errcode = 'P0001';
   end if;
 
+  select code into a_code from public.currencies where id = a.currency_id;
+  select code into b_code from public.currencies where id = b.currency_id;
+
+  if p_fee_as_expense is true then
+    if v_fee <= 0 then
+      raise exception 'Para registrar la comisión como gasto escribe el monto de la comisión' using errcode = 'P0001';
+    end if;
+    select id into v_staff from public.staff where user_id = p_user_id order by id limit 1;
+    if v_staff is null then
+      raise exception 'Tu usuario no tiene ficha en Personal; no se puede registrar el gasto de la comisión' using errcode = 'P0001';
+    end if;
+    select id into v_category from public.expense_categories
+     where agency_id is null and lower(trim(name)) = 'comisiones bancarias' and is_active is not false
+     order by created_at limit 1;
+    if v_category is null then
+      raise exception 'Falta la categoría de gasto "Comisiones bancarias"' using errcode = 'P0001';
+    end if;
+    -- Tipo de cambio a pesos del gasto: 1 si la comisión es en MXN; si el traspaso
+    -- llega a pesos, el implícito del traspaso (pesos que entran / lo que sale).
+    v_rate := case
+      when a_code = 'MXN' then 1
+      when b_code = 'MXN' then round(p_to_amount / p_from_amount, 6)
+    end;
+    if v_rate is null then
+      raise exception 'No se puede calcular el tipo de cambio a pesos de la comisión (%→%); regístrala como gasto a mano', a_code, b_code using errcode = 'P0001';
+    end if;
+  end if;
+
   select name into a_agency from public.agencies where id = a.agency_id;
   select name into b_agency from public.agencies where id = b.agency_id;
 
@@ -157,9 +260,7 @@ begin
   ) values (
     a.id, b.id, p_from_amount, p_to_amount, v_fee, p_transfer_date,
     nullif(trim(p_reference), ''), nullif(trim(p_description), ''), v_inter, p_user_id, p_user_name,
-    jsonb_build_array(jsonb_build_object(
-      'action', 'created', 'at', now(), 'user_id', p_user_id, 'user_name', p_user_name,
-      'from_amount', p_from_amount, 'to_amount', p_to_amount, 'fee_amount', v_fee))
+    '[]'::jsonb
   ) returning id into v_id;
 
   v_text := coalesce(nullif(trim(p_description), ''),
@@ -184,7 +285,32 @@ begin
       (a.id, a.agency_id, 'salida', 'comision_bancaria', v_fee, 'Comisión bancaria · ' || v_text,
        nullif(trim(p_reference), ''), p_transfer_date, 'bank_transfer', v_id, p_user_id);
   end if;
+
+  if p_fee_as_expense is true then
+    v_folio := 'GAS-' || extract(year from now())::int || '-'
+      || lpad(public.next_expense_folio(a.agency_id)::text, 5, '0');
+    insert into public.expenses (
+      agency_id, category_id, vendor_name, expense_date, description, amount, tax_amount, total_amount,
+      currency_id, exchange_rate, payment_method, status, approval_status,
+      approved_by, approved_at, approved_by_id, approver_id, paid_at, payment_date,
+      requested_by_id, created_by, bank_account_id, expense_number, notes, bank_transfer_id
+    ) values (
+      a.agency_id, v_category, trim(a.bank_name), p_transfer_date, 'Comisión bancaria · ' || v_text,
+      v_fee, 0, v_fee, a.currency_id, v_rate, 'transfer', 'paid', 'approved',
+      p_user_id, now(), v_staff, v_staff, now(), p_transfer_date,
+      v_staff, p_user_id, a.id, v_folio,
+      'Generado por el traspaso. La salida bancaria es la comisión del traspaso; este gasto no crea otra.',
+      v_id
+    ) returning id into v_expense;
+  end if;
   perform set_config('app.bank_transfer_op', 'off', true);
+
+  update public.bank_transfers
+     set history = jsonb_build_array(jsonb_build_object(
+           'action', 'created', 'at', now(), 'user_id', p_user_id, 'user_name', p_user_name,
+           'from_amount', p_from_amount, 'to_amount', p_to_amount, 'fee_amount', v_fee,
+           'fee_expense_id', v_expense, 'fee_expense_number', v_folio))
+   where id = v_id;
 
   return v_id;
 end
@@ -203,6 +329,7 @@ as $$
 declare
   t public.bank_transfers%rowtype;
   v_movements jsonb;
+  v_expenses jsonb;
   v_deleted integer;
 begin
   if nullif(trim(coalesce(p_reason, '')), '') is null then
@@ -224,9 +351,21 @@ begin
     from public.bank_movements m
    where m.source_type = 'bank_transfer' and m.source_id = t.id;
 
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', e.id, 'expense_number', e.expense_number, 'total_amount', e.total_amount,
+           'status', e.status, 'approval_status', e.approval_status)), '[]'::jsonb)
+    into v_expenses
+    from public.expenses e
+   where e.bank_transfer_id = t.id;
+
   perform set_config('app.bank_transfer_op', 'on', true);
   delete from public.bank_movements where source_type = 'bank_transfer' and source_id = t.id;
   get diagnostics v_deleted = row_count;
+  -- El gasto se conserva (folio e historial) pero sale de los reportes.
+  update public.expenses
+     set status = 'rejected', approval_status = 'cancelled',
+         rejection_reason = 'Traspaso anulado: ' || trim(p_reason), updated_at = now()
+   where bank_transfer_id = t.id;
   perform set_config('app.bank_transfer_op', 'off', true);
 
   update public.bank_transfers
@@ -234,17 +373,18 @@ begin
          void_reason = trim(p_reason),
          history = history || jsonb_build_array(jsonb_build_object(
            'action', 'voided', 'at', now(), 'user_id', p_user_id, 'user_name', p_user_name,
-           'reason', trim(p_reason), 'movements', v_movements))
+           'reason', trim(p_reason), 'movements', v_movements, 'fee_expenses', v_expenses))
    where id = t.id;
 
   return v_deleted;
 end
 $$;
 
-revoke all on function public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, uuid, text) from public, anon, authenticated;
+revoke all on function public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text) from public, anon, authenticated;
 revoke all on function public.bank_transfer_void(uuid, text, uuid, text) from public, anon, authenticated;
 revoke all on function public.bank_movements_guard_transfer() from public, anon, authenticated;
-grant execute on function public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, uuid, text) to service_role;
+revoke all on function public.expenses_guard_transfer_fee() from public, anon, authenticated;
+grant execute on function public.bank_transfer_create(uuid, uuid, numeric, numeric, numeric, date, text, text, boolean, boolean, uuid, text) to service_role;
 grant execute on function public.bank_transfer_void(uuid, text, uuid, text) to service_role;
 
 commit;
