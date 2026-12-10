@@ -357,6 +357,10 @@ export default function EditInvoicePage() {
     setItems(items.filter(item => item.id !== itemId))
   }
 
+  const updateItemDescription = (itemId: string, description: string) => {
+    setItems(prev => prev.map(item => (item.id === itemId ? { ...item, description } : item)))
+  }
+
   const calculateTotals = () => {
     const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0)
     const taxAmount = items.reduce((sum, item) => sum + item.tax_amount, 0)
@@ -370,6 +374,12 @@ export default function EditInvoicePage() {
 
     if (items.length === 0) {
       toast.error("Debe agregar al menos una partida a la factura")
+      setSaving(false)
+      return
+    }
+
+    if (items.some(item => !item.description.trim())) {
+      toast.error("Todos los conceptos deben tener descripción")
       setSaving(false)
       return
     }
@@ -728,7 +738,14 @@ export default function EditInvoicePage() {
                 <TableBody>
                   {items.map((item) => (
                     <TableRow key={item.id}>
-                      <TableCell className="font-medium">{item.description}</TableCell>
+                      <TableCell className="min-w-[220px]">
+                        <Input
+                          value={item.description}
+                          onChange={(e) => updateItemDescription(item.id, e.target.value)}
+                          className="h-8"
+                          aria-label="Descripción del concepto"
+                        />
+                      </TableCell>
                       <TableCell className="text-right">{item.quantity}</TableCell>
                       <TableCell className="text-right">{formatCurrency(item.unit_price)}</TableCell>
                       <TableCell className="text-right">{item.discount_percentage}%</TableCell>

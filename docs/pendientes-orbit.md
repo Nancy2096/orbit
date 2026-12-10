@@ -2,18 +2,72 @@
 
 ## Movimientos bancarios y traspasos entre cuentas
 
-**No aplicar nada antes del pago del 15/12/2026.** Después del pago, seguir este orden.
-No saltar pasos: cada uno depende del anterior.
+### Traspasos: salen antes del 15/12 con el PR #196
+
+Finanzas los necesita para cuadrar Payoneer. El PR #196 (rama `v0/traspasos-desde-main`) sale
+de `main` y no depende del #190. Incluye elegir al responsable del gasto de comisión, para cuando
+se usa la cuenta `administracion.finanzas@`.
+
+| Paso | Qué hacer | Estado |
+| --- | --- | --- |
+| A | Aplicar `scripts/bank_transfers_2_aplicar.sql` y comparar la huella de datos antes y después. | Hecho 12/10/2026: sin cambios en los datos existentes (sólo se agregó la columna vacía `expenses.bank_transfer_id` y la categoría "Comisiones bancarias") |
+| B | Confirmar que `anon` y `authenticated` no pueden ejecutar las funciones de traspasos ni escribir en `bank_transfers`. | Hecho 12/10/2026 |
+| C | Probar el diálogo "Traspaso entre cuentas" en Movimientos, en el preview del #196. | Pendiente |
+| D | Fusionar el PR #196 con confirmación. | Pendiente |
+
+Pruebas con reversión total: `scripts/bank_transfers_1_vista_previa.cjs` y
+`scripts/bank_transfers_1b_otros_movimientos.cjs` (gastos, nómina y movimientos manuales no
+cambian). Revertir: `scripts/bank_transfers_3_revertir.sql`.
+
+### Tipo de ingreso de facturas: sale antes del 15/12 con el PR #194
+
+Finanzas necesita la clasificación de facturas antes del pago del 15. El PR #194 (rama
+`v0/tipo-ingreso-facturas`) ya está actualizado con `main` (incluye el #195 y el #196) y no
+depende del #190.
+
+| Paso | Qué hacer | Estado |
+| --- | --- | --- |
+| A | Correr la vista previa y entregar a finanzas el CSV con la clasificación propuesta por línea. | Hecho 12/10/2026 |
+| B | Finanzas revisa el CSV y confirma o corrige las líneas marcadas como dudosas. | Pendiente |
+| C | Aplicar `scripts/invoice_income_type_2_aplicar.sql` (con las correcciones de finanzas) y comparar la huella de datos. | Pendiente |
+| D | Probar en el preview del #194 sin guardar: Nueva factura, Clonar, Editar, filtro y reportes. | Pendiente |
+| E | Fusionar el PR #194 con confirmación. | Pendiente |
+
+- Prueba con reversión total (no cambia datos): `scripts/invoice_income_type_1_vista_previa.cjs`
+- Aplicar: `scripts/invoice_income_type_2_aplicar.sql`
+- Revertir: `scripts/invoice_income_type_3_revertir.sql`
+
+Qué hace el script:
+
+- Agrega `income_type` (`agency_income` / `client_investment`) a `invoices` como valor por
+  defecto y a `invoice_items` como clasificación real de cada línea. Las líneas sin tipo toman
+  el de su factura.
+- Clasifica las existentes: en las facturas de pagos por cuenta de cliente, la línea del monto
+  original queda como `client_investment` y la de comisión como `agency_income`. El resto queda
+  como `agency_income`.
+- Crea la vista `invoice_income_split` (con `security_invoker`), que usan los reportes para
+  excluir sólo las líneas de inversión.
+
+Orden: vista previa, revisión de finanzas, aplicar el SQL y después fusionar el PR.
+
+- `income_type` tiene `agency_income` como valor por defecto (factura y línea). Con el SQL
+  aplicado y el PR sin fusionar, la app actual sigue creando facturas; quedan como ingreso de la
+  agencia y se pueden reclasificar.
+- La pantalla nueva sí pide el tipo de ingreso obligatorio.
+- No fusionar el PR antes de aplicar el SQL: el código nuevo falla si la columna no existe.
+
+Los reportes no se rompen en ningún caso: si la vista no existe, siguen sumando el total como antes.
+
+### Proteger movimientos bancarios: después del pago del 15/12/2026
+
+**No aplicar antes del pago del 15/12/2026.** Seguir este orden.
 
 | Paso | Qué hacer | PR / script |
 | --- | --- | --- |
-| 1 | Fusionar el PR de proteger movimientos bancarios (rama `v0/proteger-movimientos-bancarios`). | PR #190 |
+| 1 | Fusionar el PR de proteger movimientos bancarios (rama `v0/proteger-movimientos-bancarios`). Si el #196 ya está en `main`, resolver el conflicto en `lib/expense-bank-movement.ts` y conservar `bank_transfer_id`. | PR #190 |
 | 2 | Aplicar el cierre de escritura de `bank_movements` desde el navegador y verificar. | `scripts/bank_movements_cerrar_escritura_2_aplicar.sql` |
-| 3 | Antes de aplicar traspasos, confirmar que `anon` y `authenticated` **no** pueden ejecutar directamente las funciones de traspasos (sólo `service_role`). | Ver consulta abajo |
-| 4 | Aplicar el SQL de traspasos. | `scripts/bank_transfers_2_aplicar.sql` |
-| 5 | Probar el diálogo "Traspaso entre cuentas" en Movimientos, en el preview. | PR #192 |
-| 6 | Fusionar el PR de traspasos (rama `v0/traspasos-bancarios`). | PR #192 |
-| 7 | Aplicar el tipo de ingreso por línea de factura y fusionar su PR (rama `v0/tipo-ingreso-facturas`). | `scripts/invoice_income_type_2_aplicar.sql` |
+| 3 | Si se vuelven a crear las funciones de traspasos, confirmar que `anon` y `authenticated` siguen sin poder ejecutarlas. | Ver consulta abajo |
+| 4 | Cerrar el PR #192 sin fusionar: el #196 lo reemplaza. | PR #192 |
 
 ### Paso 2: cierre de `bank_movements`
 
@@ -48,40 +102,7 @@ select p.proname,
 `CREATE` de estas funciones restablece los permisos por defecto: si se vuelven a crear, repetir
 los `revoke` del final del script de aplicar.
 
-### Paso 4: traspasos
+### Paso 4: cerrar el PR #192
 
-- Prueba con reversión total (no cambia datos): `scripts/bank_transfers_1_vista_previa.cjs`
-- Aplicar: `scripts/bank_transfers_2_aplicar.sql`
-- Revertir: `scripts/bank_transfers_3_revertir.sql`
-
-Mientras el SQL no esté aplicado, las rutas `/api/bank-transfers` fallan; por eso el PR #192
-se fusiona hasta el paso 6.
-
-### Paso 7: tipo de ingreso de facturas
-
-Sólo después de terminar los pasos 1 a 6.
-
-- Prueba con reversión total (no cambia datos): `scripts/invoice_income_type_1_vista_previa.cjs`
-- Aplicar: `scripts/invoice_income_type_2_aplicar.sql`
-- Revertir: `scripts/invoice_income_type_3_revertir.sql`
-
-Qué hace el script:
-
-- Agrega `income_type` (`agency_income` / `client_investment`) a `invoices` como valor por
-  defecto y a `invoice_items` como clasificación real de cada línea. Las líneas sin tipo toman
-  el de su factura.
-- Clasifica las existentes: en las 42 facturas de pagos por cuenta de cliente, la línea del monto
-  original queda como `client_investment` y la de comisión como `agency_income`. El resto queda
-  como `agency_income`.
-- Crea la vista `invoice_income_split` (con `security_invoker`), que usan los reportes para
-  excluir sólo las líneas de inversión.
-
-Orden dentro del paso: correr la vista previa, aplicar el SQL y después fusionar el PR.
-
-- `invoices.income_type` tiene `agency_income` como valor por defecto, y una línea sin tipo toma
-  el de su factura (o `agency_income`). Con el SQL aplicado y el PR sin fusionar, el código
-  anterior sigue creando facturas; quedan como ingreso de la agencia y se pueden reclasificar.
-- La pantalla nueva sí pide el tipo de ingreso obligatorio.
-- No fusionar el PR antes de aplicar el SQL: el código nuevo falla si la columna no existe.
-
-Los reportes no se rompen en ningún caso: si la vista no existe, siguen sumando el total como antes.
+Cerrarlo cuando el #190 esté fusionado. Lo de traspasos ya llegó con el #196, así que no hay que
+volver a aplicar `scripts/bank_transfers_2_aplicar.sql`.
