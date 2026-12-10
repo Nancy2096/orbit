@@ -76,7 +76,8 @@ import {
   AlertCircle,
   Printer,
   Eye,
-  Trash2
+  Trash2,
+  Copy
 } from "lucide-react"
 
 interface InvoiceItem {
@@ -616,6 +617,12 @@ export default function InvoiceDetailPage() {
                   Editar
                 </Link>
               </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link href={`/dashboard/invoices/new?clone=${id}`}>
+                  <Copy className="mr-2 h-4 w-4" />
+                  Clonar
+                </Link>
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={() => setShowPrintPreview(true)}>
                 <Eye className="mr-2 h-4 w-4" />
                 Vista Previa / Imprimir
@@ -1098,6 +1105,12 @@ export default function InvoiceDetailPage() {
                 <Link href={`/dashboard/invoices/${id}/edit`}>
                   <Pencil className="mr-2 h-4 w-4" />
                   Editar Factura
+                </Link>
+              </Button>
+              <Button variant="outline" className="w-full" asChild>
+                <Link href={`/dashboard/invoices/new?clone=${id}`}>
+                  <Copy className="mr-2 h-4 w-4" />
+                  Clonar Factura
                 </Link>
               </Button>
             </CardContent>

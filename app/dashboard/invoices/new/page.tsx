@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useState } from "react"
-import { useRouter } from "next/navigation"
+import { Suspense, useEffect, useRef, useState } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { createClient } from "@/lib/supabase/client"
 import { addMonthsToDateString } from "@/lib/utils"
@@ -157,8 +157,38 @@ const paymentMethods = [
   { value: "PPD", label: "PPD - Pago en parcialidades o diferido" },
 ]
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+interface CloneSource {
+  id: string
+  invoiceNumber: string | null
+  wasHistorical: boolean
+}
+
 export default function NewInvoicePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center py-12">
+          <Spinner className="h-6 w-6" />
+        </div>
+      }
+    >
+      <NewInvoiceForm />
+    </Suspense>
+  )
+}
+
+function NewInvoiceForm() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const cloneParam = searchParams.get("clone")
+  const cloneId = cloneParam && UUID_RE.test(cloneParam) ? cloneParam : null
+  const [cloneSource, setCloneSource] = useState<CloneSource | null>(null)
+  const [cloneLoading, setCloneLoading] = useState(Boolean(cloneId))
+  const cloneAppliedRef = useRef(false)
+  // The client effect would overwrite the cloned CFDI use with the client's default.
+  const keepClonedCfdiRef = useRef(false)
   const supabase = createClient()
   const { roleName } = usePermissions()
   const canRegisterHistorical = canManageHistorical(roleName)
@@ -319,7 +349,9 @@ useEffect(() => {
       fetchProjectsByClient(formData.client_id, formData.agency_id)
       // Set CFDI use from client if available
       const client = clients.find(c => c.id === formData.client_id)
-      if (client?.cfdi_use) {
+      if (keepClonedCfdiRef.current) {
+        keepClonedCfdiRef.current = false
+      } else if (client?.cfdi_use) {
         setFormData(prev => ({ ...prev, cfdi_use: client.cfdi_use || "G03" }))
       }
     } else {
@@ -366,6 +398,95 @@ useEffect(() => {
       setFormData(prev => ({ ...prev, due_date: addMonthsToDateString(formData.issue_date, 3) }))
     }
   }, [formData.issue_date])
+
+  // Prefill from the invoice being cloned once agencies and currencies are loaded,
+  // so their own defaults (single agency, MXN) don't overwrite the cloned values.
+  useEffect(() => {
+    if (!cloneId || cloneAppliedRef.current) return
+    if (agencies.length === 0 || currencies.length === 0) return
+    cloneAppliedRef.current = true
+
+    const loadClone = async () => {
+      const { data: source, error: sourceError } = await supabase
+        .from("invoices")
+        .select(
+          "id, invoice_number, is_historical, agency_id, client_id, account_id, project_id, invoice_type, currency_id, exchange_rate, tax_rate, payment_terms, cfdi_use, payment_method, notes, internal_notes",
+        )
+        .eq("id", cloneId)
+        .maybeSingle()
+
+      if (sourceError || !source) {
+        setError("No se encontró la factura a clonar o no tienes acceso a ella.")
+        setCloneLoading(false)
+        return
+      }
+
+      const { data: sourceItems, error: itemsError } = await supabase
+        .from("invoice_items")
+        .select("service_id, description, quantity, unit_price, discount_percentage, tax_rate, sort_order")
+        .eq("invoice_id", cloneId)
+        .order("sort_order")
+
+      if (itemsError) {
+        setError("No se pudieron cargar los conceptos de la factura a clonar.")
+        setCloneLoading(false)
+        return
+      }
+
+      const agencyActive = agencies.some((a) => a.id === source.agency_id)
+      const currency = currencies.find((c) => c.id === source.currency_id)
+
+      keepClonedCfdiRef.current = Boolean(source.client_id)
+      setFormData((prev) => ({
+        ...prev,
+        agency_id: agencyActive ? source.agency_id : prev.agency_id,
+        client_id: agencyActive ? source.client_id || "" : "",
+        account_id: agencyActive ? source.account_id || "" : "",
+        project_id: agencyActive ? source.project_id || "" : "",
+        invoice_type: source.invoice_type || prev.invoice_type,
+        issue_date: new Date().toISOString().split("T")[0],
+        currency_id: currency ? currency.id : prev.currency_id,
+        // A new invoice uses today's exchange rate, not the original one.
+        exchange_rate: currency ? Number(currency.exchange_rate) || 1 : prev.exchange_rate,
+        tax_rate: Number(source.tax_rate ?? prev.tax_rate),
+        payment_terms: Number(source.payment_terms ?? prev.payment_terms),
+        cfdi_use: source.cfdi_use || prev.cfdi_use,
+        payment_method: source.payment_method || prev.payment_method,
+        notes: source.notes || "",
+        internal_notes: source.internal_notes || "",
+      }))
+
+      setItems(
+        (sourceItems ?? []).map((item) =>
+          calculateItemTotals({
+            id: crypto.randomUUID(),
+            service_id: item.service_id,
+            description: item.description,
+            quantity: Number(item.quantity) || 0,
+            unit_price: Number(item.unit_price) || 0,
+            discount_percentage: Number(item.discount_percentage) || 0,
+            tax_rate: Number(item.tax_rate) || 0,
+            subtotal: 0,
+            tax_amount: 0,
+            total: 0,
+          }),
+        ),
+      )
+
+      setCloneSource({
+        id: source.id,
+        invoiceNumber: source.invoice_number,
+        wasHistorical: Boolean(source.is_historical),
+      })
+      if (!agencyActive) {
+        setError("La agencia de la factura original ya no está activa. Elige la agencia y el cliente.")
+      }
+      setCloneLoading(false)
+    }
+
+    loadClone()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloneId, agencies, currencies])
 
   const fetchAgencies = async () => {
     const { data } = await supabase.from("agencies").select("id, name").eq("is_active", true).order("name")
@@ -786,6 +907,20 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
       return
     }
 
+    if (cloneSource) {
+      // The invoice is already saved; a failed history entry must not block it.
+      try {
+        const res = await fetch(`/api/invoices/${invoice.id}/cloned-from`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sourceInvoiceId: cloneSource.id }),
+        })
+        if (!res.ok) console.error("No se pudo registrar la clonación en el historial:", res.status)
+      } catch (err) {
+        console.error("No se pudo registrar la clonación en el historial:", err)
+      }
+    }
+
     router.push(`/dashboard/invoices/${invoice.id}`)
   }
 
@@ -806,10 +941,36 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
           </Link>
         </Button>
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Nueva Factura</h1>
-          <p className="text-muted-foreground">Crea una nueva factura para tus clientes</p>
+          <h1 className="text-3xl font-bold tracking-tight">{cloneId ? "Clonar factura" : "Nueva Factura"}</h1>
+          <p className="text-muted-foreground">
+            {cloneId ? "Revisa los datos copiados; no se guarda nada hasta que confirmes." : "Crea una nueva factura para tus clientes"}
+          </p>
         </div>
       </div>
+
+      {cloneLoading && (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          <Spinner className="h-4 w-4" />
+          Cargando la factura a clonar...
+        </div>
+      )}
+
+      {cloneSource && (
+        <Card>
+          <CardContent className="flex flex-col gap-1 pt-6 text-sm leading-relaxed">
+            <p>
+              Copia de <span className="font-medium">{cloneSource.invoiceNumber || "factura sin folio"}</span>. Al
+              guardar recibe un folio nuevo y queda en borrador, sin abonos.
+            </p>
+            <p className="text-muted-foreground">
+              Fechas en hoy y tipo de cambio actual. No se copian el folio SAT, el estado, los abonos ni la liga a la
+              prefactura.
+              {cloneSource.wasHistorical &&
+                " La original es histórica; esta se guardará como factura normal salvo que marques la casilla de histórica."}
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-6">
         {error && (
