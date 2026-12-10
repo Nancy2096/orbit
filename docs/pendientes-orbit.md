@@ -13,6 +13,7 @@ No saltar pasos: cada uno depende del anterior.
 | 4 | Aplicar el SQL de traspasos. | `scripts/bank_transfers_2_aplicar.sql` |
 | 5 | Probar el diálogo "Traspaso entre cuentas" en Movimientos, en el preview. | PR #192 |
 | 6 | Fusionar el PR de traspasos (rama `v0/traspasos-bancarios`). | PR #192 |
+| 7 | Aplicar el tipo de ingreso por línea de factura y fusionar su PR (rama `v0/tipo-ingreso-facturas`). | `scripts/invoice_income_type_2_aplicar.sql` |
 
 ### Paso 2: cierre de `bank_movements`
 
@@ -55,3 +56,33 @@ los `revoke` del final del script de aplicar.
 
 Mientras el SQL no esté aplicado, las rutas `/api/bank-transfers` fallan; por eso el PR #192
 se fusiona hasta el paso 6.
+
+### Paso 7: tipo de ingreso de facturas
+
+Sólo después de terminar los pasos 1 a 6.
+
+- Prueba con reversión total (no cambia datos): `scripts/invoice_income_type_1_vista_previa.cjs`
+- Aplicar: `scripts/invoice_income_type_2_aplicar.sql`
+- Revertir: `scripts/invoice_income_type_3_revertir.sql`
+
+Qué hace el script:
+
+- Agrega `income_type` (`agency_income` / `client_investment`) a `invoices` como valor por
+  defecto y a `invoice_items` como clasificación real de cada línea. Las líneas sin tipo toman
+  el de su factura.
+- Clasifica las existentes: en las 42 facturas de pagos por cuenta de cliente, la línea del monto
+  original queda como `client_investment` y la de comisión como `agency_income`. El resto queda
+  como `agency_income`.
+- Crea la vista `invoice_income_split` (con `security_invoker`), que usan los reportes para
+  excluir sólo las líneas de inversión.
+
+Orden dentro del paso: correr la vista previa, aplicar el SQL y **en seguida** fusionar el PR,
+en un momento sin facturación en curso. `invoices.income_type` es obligatorio y no tiene valor
+por defecto, así que:
+
+- Con el SQL aplicado y el PR sin fusionar, el código anterior no puede crear facturas (ni desde
+  pagos por cuenta de cliente ni desde prefacturas) porque no envía `income_type`.
+- Con el PR fusionado y el SQL sin aplicar, el código nuevo falla porque la columna no existe.
+
+Mientras el despliegue de producción termina (1 a 2 minutos), no crear facturas. Los reportes
+no se rompen en ningún caso: si la vista no existe, siguen sumando el total como antes.

@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { useTabParam } from "@/hooks/use-tab-param"
 import { createClient } from "@/lib/supabase/client"
+import { agencyPortion, fetchInvestmentTotals } from "@/lib/invoice-income-type"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -153,7 +154,7 @@ export default function FinancialReportsPage() {
       // Obtener facturas (ingresos)
       let invoicesQuery = supabase
         .from("invoices")
-        .select("total_amount, tax_amount, subtotal, status")
+        .select("id, total_amount, tax_amount, subtotal, status")
         .gte("issue_date", startDate)
         .lte("issue_date", endDate)
         .in("status", ["paid", "partial", "sent"])
@@ -163,6 +164,10 @@ export default function FinancialReportsPage() {
       }
       
       const { data: invoices } = await invoicesQuery
+      const investmentSplits = await fetchInvestmentTotals(
+        supabase,
+        (invoices || []).map((inv) => inv.id as string),
+      )
 
       // Obtener pagos recibidos
       let paymentsQuery = supabase
@@ -245,7 +250,11 @@ export default function FinancialReportsPage() {
       const { data: payroll } = await payrollQuery
 
       // Calcular totales
-      const revenue = invoices?.reduce((sum, inv) => sum + Number(inv.total_amount || 0), 0) || 0
+      const revenue =
+        invoices?.reduce(
+          (sum, inv) => sum + agencyPortion(Number(inv.total_amount || 0), investmentSplits.get(inv.id as string)),
+          0,
+        ) || 0
       const paymentsReceived = payments?.reduce((sum, p) => sum + Number(p.amount || 0), 0) || 0
       const totalExpenses = expenses?.reduce((sum, exp) => sum + Number(exp.total_amount || 0), 0) || 0
       const payrollCost = payroll?.reduce((sum, p) => sum + Number(p.total_gross || 0), 0) || 0
