@@ -2,9 +2,9 @@
 -- Finanzas confirma que el 30/10/2026 a Heidy Bernal se le pagaron USD 490.78:
 -- sueldo 358.97 + comisiones de clientes 131.81 (a 19.50), que no estaban en la nómina.
 --   Abrek            PAG-2026-00057 / FAC-2026-00105   2% de 5,000 MXN   = 100.00 MXN
---   Karrom           PAG-2026-00066 / FAC-2026-00136   2% de 26,000 MXN  = 520.00 MXN
+--   Karrom           PAG-2026-00115 / FAC-2026-00136   2% de 26,000 MXN  = 520.00 MXN
 --   Garnier & Garnier PAG-2026-00053 / FAC-2026-00101  3% de 1,667 USD   =  50.01 USD
---   Garnier & Garnier PAG-2026-00054 / FAC-2026-00117  3% de 1,667 USD   =  50.01 USD
+--   Garnier & Garnier PAG-2026-00114 / FAC-2026-00117  3% de 1,667 USD   =  50.01 USD
 -- Registra las 4 comisiones como pagadas el 30/10, las agrega al desglose guardado de Heidy,
 -- ajusta los totales del periodo y corrige el movimiento de DolarApp (fecha 30/10, monto y desglose).
 -- Los USD 192.31 se quedan a nombre de Ibeth, con nota de que se depositaron en la cuenta de Heidy.
@@ -48,8 +48,8 @@ begin
 
   select count(*) into v_n from public.commissions
    where staff_id = '0196feab-ea27-4577-97e9-65777425fb2f'
-     and payment_id in ('02f81d48-5604-43e9-86af-6520b49738ce','af65d892-9d19-4fc6-9313-5af30aa1ec74',
-                        '680686fa-32ca-44ab-897e-b1945abb3024','2a90b1d6-cc5e-4622-b4f5-435a817379f7');
+     and payment_id in ('02f81d48-5604-43e9-86af-6520b49738ce','b69f36b2-e83a-4cb5-9277-9123bc412e6e',
+                        '680686fa-32ca-44ab-897e-b1945abb3024','a1e04dcb-298e-4196-8594-8a64d13b0e19');
   if v_n <> 0 then
     raise exception 'Heidy ya tiene comisiones ligadas a estos pagos (%); no se cambió nada', v_n;
   end if;
@@ -57,13 +57,13 @@ begin
   select count(*) into v_n from public.payments p join public.invoices i on i.id = p.invoice_id
    where (p.id, p.payment_number, i.invoice_number, p.amount) in (
            ('02f81d48-5604-43e9-86af-6520b49738ce'::uuid, 'PAG-2026-00057', 'FAC-2026-00105', 5800.00),
-           ('af65d892-9d19-4fc6-9313-5af30aa1ec74'::uuid, 'PAG-2026-00066', 'FAC-2026-00136', 30160.00),
+           ('b69f36b2-e83a-4cb5-9277-9123bc412e6e'::uuid, 'PAG-2026-00115', 'FAC-2026-00136', 30160.00),
            ('680686fa-32ca-44ab-897e-b1945abb3024'::uuid, 'PAG-2026-00053', 'FAC-2026-00101', 1684.40),
-           ('2a90b1d6-cc5e-4622-b4f5-435a817379f7'::uuid, 'PAG-2026-00054', 'FAC-2026-00117', 1667.00))
+           ('a1e04dcb-298e-4196-8594-8a64d13b0e19'::uuid, 'PAG-2026-00114', 'FAC-2026-00117', 1667.00))
      and p.status = 'completed' and not p.is_historical
      and i.agency_id = 'aba32668-2ef8-4233-b89c-2f02f84659c2';
   if v_n <> 4 then
-    raise exception 'Los pagos PAG-2026-00053/54/57/66 ya no están como se revisaron; no se cambió nada';
+    raise exception 'Los pagos PAG-2026-00053/57/114/115 ya no están como se revisaron; no se cambió nada';
   end if;
 end $$;
 
@@ -98,9 +98,9 @@ values
    'Pagada en la nómina 2nda Quincena Octubre 2026 por Lead Bank DolarApp el 30/10/2026; registrada después según la hoja de finanzas.',
    timestamptz '2026-10-30 12:00:00-06', now()),
   ('88abecd8-bd15-40fb-98fb-703aec4355ff', 'aba32668-2ef8-4233-b89c-2f02f84659c2', '0196feab-ea27-4577-97e9-65777425fb2f',
-   null, 'c402a2af-4d7d-453b-a4ad-6acaf67e14bf', 'af65d892-9d19-4fc6-9313-5af30aa1ec74',
-   null, 'PAG-2026-00066', 'sale',
-   'Comisión 2% Karrom · PAG-2026-00066 · FAC-2026-00136', 26000.00, 2.00, 520.00,
+   'c746170d-e325-4ace-b25e-07fb3c5d409a', 'c402a2af-4d7d-453b-a4ad-6acaf67e14bf', 'b69f36b2-e83a-4cb5-9277-9123bc412e6e',
+   null, 'PAG-2026-00115', 'sale',
+   'Comisión 2% Karrom · PAG-2026-00115 · FAC-2026-00136', 26000.00, 2.00, 520.00,
    '206e16f8-8c03-445f-a1b7-8049375abca8', 'paid', date '2026-10-28',
    timestamptz '2026-10-30 12:00:00-06', timestamptz '2026-10-30 12:00:00-06', false,
    'Pagada en la nómina 2nda Quincena Octubre 2026 por Lead Bank DolarApp el 30/10/2026, por 520 MXN tal como se pagó. Calculada como 2% sobre 26,000 (subtotal sin IVA de FAC-2026-00136).',
@@ -114,9 +114,9 @@ values
    'Pagada en la nómina 2nda Quincena Octubre 2026 por Lead Bank DolarApp el 30/10/2026. 3% sobre 1,667 USD (FAC-2026-00101 sin Intermediación Financiera de 17.40).',
    timestamptz '2026-10-30 12:00:00-06', now()),
   ('40568d33-0e34-4a7f-adcf-9cad81402d19', 'aba32668-2ef8-4233-b89c-2f02f84659c2', '0196feab-ea27-4577-97e9-65777425fb2f',
-   null, 'e7d9238b-4e73-4867-8063-ac4788063aab', '2a90b1d6-cc5e-4622-b4f5-435a817379f7',
-   null, 'PAG-2026-00054', 'sale',
-   'Comisión 3% Garnier & Garnier · PAG-2026-00054 · FAC-2026-00117', 1667.00, 3.00, 50.01,
+   '2b914427-e534-443d-a2ce-8c8a8f39c522', 'e7d9238b-4e73-4867-8063-ac4788063aab', 'a1e04dcb-298e-4196-8594-8a64d13b0e19',
+   null, 'PAG-2026-00114', 'sale',
+   'Comisión 3% Garnier & Garnier · PAG-2026-00114 · FAC-2026-00117', 1667.00, 3.00, 50.01,
    '3f830714-fa0a-45a8-a828-5f1d7e761a8f', 'paid', date '2026-10-23',
    timestamptz '2026-10-30 12:00:00-06', timestamptz '2026-10-30 12:00:00-06', false,
    'Pagada en la nómina 2nda Quincena Octubre 2026 por Lead Bank DolarApp el 30/10/2026. 3% sobre 1,667 USD (FAC-2026-00117).',
@@ -142,11 +142,11 @@ update public.payroll_periods p
                           'service_name', 'Generación de leads (30% de la inversión o mínimo $12,500 mensual)',
                           'original_amount', 100.00, 'currency_code', 'MXN', 'exchange_rate', null),
                         jsonb_build_object('id', '88abecd8-bd15-40fb-98fb-703aec4355ff', 'commission_type', 'sale',
-                          'description', 'Comisión 2% Karrom · PAG-2026-00066 · FAC-2026-00136',
+                          'description', 'Comisión 2% Karrom · PAG-2026-00115 · FAC-2026-00136',
                           'base_amount', 26000, 'commission_percentage', 2, 'commission_amount', 520.00,
                           'period_date', '2026-10-28', 'created_at', '2026-10-30T18:00:00+00:00', 'status', 'paid',
-                          'payment_id', 'af65d892-9d19-4fc6-9313-5af30aa1ec74', 'client_name', 'Karrom Inmobiliario',
-                          'invoice_number', 'FAC-2026-00136', 'payment_number', 'PAG-2026-00066',
+                          'payment_id', 'b69f36b2-e83a-4cb5-9277-9123bc412e6e', 'client_name', 'Karrom Inmobiliario',
+                          'invoice_number', 'FAC-2026-00136', 'payment_number', 'PAG-2026-00115',
                           'service_name', null,
                           'original_amount', 520.00, 'currency_code', 'MXN', 'exchange_rate', null),
                         jsonb_build_object('id', '58847a1b-7c6b-4513-9aa5-b30b50307287', 'commission_type', 'sale',
@@ -158,11 +158,11 @@ update public.payroll_periods p
                           'service_name', null,
                           'original_amount', 50.01, 'currency_code', 'USD', 'exchange_rate', 19.5),
                         jsonb_build_object('id', '40568d33-0e34-4a7f-adcf-9cad81402d19', 'commission_type', 'sale',
-                          'description', 'Comisión 3% Garnier & Garnier · PAG-2026-00054 · FAC-2026-00117',
+                          'description', 'Comisión 3% Garnier & Garnier · PAG-2026-00114 · FAC-2026-00117',
                           'base_amount', 1667, 'commission_percentage', 3, 'commission_amount', 975.19,
                           'period_date', '2026-10-23', 'created_at', '2026-10-30T18:00:00+00:00', 'status', 'paid',
-                          'payment_id', '2a90b1d6-cc5e-4622-b4f5-435a817379f7', 'client_name', 'Azul Paraiso',
-                          'invoice_number', 'FAC-2026-00117', 'payment_number', 'PAG-2026-00054',
+                          'payment_id', 'a1e04dcb-298e-4196-8594-8a64d13b0e19', 'client_name', 'Azul Paraiso',
+                          'invoice_number', 'FAC-2026-00117', 'payment_number', 'PAG-2026-00114',
                           'service_name', null,
                           'original_amount', 50.01, 'currency_code', 'USD', 'exchange_rate', 19.5)))
                   else t.e end
@@ -191,7 +191,7 @@ update public.bank_movements m
 
 insert into public.payroll_history (payroll_period_id, action, description, details, user_id)
 values ('a2227b44-3c92-40d3-a81d-b575ba594c07', 'commissions_registered',
-  'Comisiones de clientes de Heidy Bernal pagadas el 30/10/2026 por Lead Bank DolarApp y no registradas: Abrek 100 MXN (2% de 5,000, PAG-2026-00057), Karrom 520 MXN (calculada como 2% sobre 26,000, PAG-2026-00066), Garnier & Garnier 100.02 USD (3% de 3,334, PAG-2026-00053 y PAG-2026-00054). Neto de Heidy 7,000 → 9,570.39 MXN (USD 358.97 → 490.78). Movimiento de DolarApp 751.28 → 883.09 USD con fecha 30/10/2026. Los USD 192.31 son de Ibeth, depositados en la cuenta de Heidy.',
+  'Comisiones de clientes de Heidy Bernal pagadas el 30/10/2026 por Lead Bank DolarApp y no registradas: Abrek 100 MXN (2% de 5,000, PAG-2026-00057), Karrom 520 MXN (calculada como 2% sobre 26,000, PAG-2026-00115), Garnier & Garnier 100.02 USD (3% de 3,334, PAG-2026-00053 y PAG-2026-00114). Neto de Heidy 7,000 → 9,570.39 MXN (USD 358.97 → 490.78). Movimiento de DolarApp 751.28 → 883.09 USD con fecha 30/10/2026. Los USD 192.31 son de Ibeth, depositados en la cuenta de Heidy.',
   jsonb_build_object('fix', 'payroll_oct2_heidy_20261211', 'source', 'Corrección aprobada (v0), hoja de finanzas',
     'commission_ids', jsonb_build_array('0d068230-5701-4624-913f-51934be9535b', '88abecd8-bd15-40fb-98fb-703aec4355ff',
                                         '58847a1b-7c6b-4513-9aa5-b30b50307287', '40568d33-0e34-4a7f-adcf-9cad81402d19'),

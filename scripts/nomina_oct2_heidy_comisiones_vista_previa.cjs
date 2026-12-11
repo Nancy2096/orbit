@@ -13,9 +13,9 @@ const IBETH = "a3bf8c40-dc5e-4704-9df7-19e6c5b09826"
 const YISETH = "ed147ef1-4910-4eb8-8688-7f895297bfc2"
 const PAYMENTS = {
   "02f81d48-5604-43e9-86af-6520b49738ce": ["PAG-2026-00057", "100.00", "MXN"],
-  "af65d892-9d19-4fc6-9313-5af30aa1ec74": ["PAG-2026-00066", "520.00", "MXN"],
+  "b69f36b2-e83a-4cb5-9277-9123bc412e6e": ["PAG-2026-00115", "520.00", "MXN"],
   "680686fa-32ca-44ab-897e-b1945abb3024": ["PAG-2026-00053", "50.01", "USD"],
-  "2a90b1d6-cc5e-4622-b4f5-435a817379f7": ["PAG-2026-00054", "50.01", "USD"],
+  "a1e04dcb-298e-4196-8594-8a64d13b0e19": ["PAG-2026-00114", "50.01", "USD"],
 }
 const stripTx = (sql) => sql.replace(/^\s*(begin|commit);\s*$/gim, "")
 const read = (f) => stripTx(fs.readFileSync(path.join(__dirname, f), "utf8"))
