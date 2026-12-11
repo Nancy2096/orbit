@@ -420,7 +420,7 @@ export default function PayrollDetailPage({
     const current = paymentByStaff.get(staffId)?.actual_payment_date
     if (current === date) return
     if (current) {
-      toast.info('Para cambiar una fecha ya capturada usa "Corregir fecha" en Fechas de pago por colaborador.')
+      toast.info('Para cambiar una fecha ya capturada usa "Corregir pago" en Fechas de pago por colaborador.')
       return
     }
     setSavingDateStaffId(staffId)
@@ -3368,12 +3368,13 @@ export default function PayrollDetailPage({
         </div>
       )}
 
-      {isPaid && reconData && (reconData.permissions.editPaymentDate || reconData.permissions.editPaid) && (
+      {isPaid && reconData?.permissions.correctPayment && (
         <StaffDateCorrections
           periodId={period.id}
           legacy={reconData.legacy}
           rows={reconData.staffDates ?? []}
           missingLineBanks={reconData.missingLineBanks ?? []}
+          bankAccounts={reconData.bankAccounts ?? []}
           onChanged={refreshAfterReconChange}
         />
       )}

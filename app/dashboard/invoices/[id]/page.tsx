@@ -55,7 +55,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Input } from "@/components/ui/input"
-import { MIN_RECORD_DATE, MAX_RECORD_DATE, HISTORICAL_MAX_DATE, canManageHistorical } from "@/lib/date-limits"
+import {
+  MIN_RECORD_DATE,
+  MAX_RECORD_DATE,
+  HISTORICAL_MIN_DATE,
+  HISTORICAL_MAX_DATE,
+  canManageHistorical,
+  preOrbitLastDate,
+} from "@/lib/date-limits"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -77,7 +84,9 @@ import {
   Printer,
   Eye,
   Trash2,
-  Copy
+  Copy,
+  History,
+  Undo2,
 } from "lucide-react"
 
 interface InvoiceItem {
@@ -103,6 +112,15 @@ interface Payment {
   status: string
   bank_account_id: string | null
   is_historical?: boolean
+  pre_orbit_bank_account_id?: string | null
+  pre_orbit_marked_at?: string | null
+}
+
+interface BankAccountOption {
+  id: string
+  bank_name: string
+  account_number: string
+  initial_balance_date: string | null
 }
 
 interface PaymentCommission {
@@ -207,7 +225,11 @@ export default function InvoiceDetailPage() {
   const [showPaymentDialog, setShowPaymentDialog] = useState(false)
   const [showStatusDialog, setShowStatusDialog] = useState(false)
   const [showPrintPreview, setShowPrintPreview] = useState(false)
-  const [bankAccounts, setBankAccounts] = useState<{ id: string; bank_name: string; account_number: string }[]>([])
+  const [bankAccounts, setBankAccounts] = useState<BankAccountOption[]>([])
+  const [preOrbitAccountId, setPreOrbitAccountId] = useState("")
+  const [preOrbitAction, setPreOrbitAction] = useState<{ payment: Payment; mode: "mark" | "revert" } | null>(null)
+  const [preOrbitReason, setPreOrbitReason] = useState("")
+  const [preOrbitSaving, setPreOrbitSaving] = useState(false)
   const [paymentToDelete, setPaymentToDelete] = useState<Payment | null>(null)
   const [deleteCommissions, setDeleteCommissions] = useState<PaymentCommission[] | null>(null)
   const [deletingPayment, setDeletingPayment] = useState(false)
@@ -220,7 +242,66 @@ export default function InvoiceDetailPage() {
     bank_account_id: "",
     notes: "",
   })
-  const canRegisterPreOrbit = canManageHistorical(roleName) && invoice?.is_historical === true
+  // Facturas históricas: regla de antes. Facturas normales: con la cuenta donde entró el dinero,
+  // si la fecha es hasta su saldo inicial (la base lo vuelve a validar en trg_01_payment_historical).
+  const canRegisterPreOrbit = canManageHistorical(roleName)
+
+  const accountById = (accountId: string | null | undefined) =>
+    accountId ? bankAccounts.find((a) => a.id === accountId) : undefined
+
+  const accountLabel = (accountId: string | null | undefined) => {
+    const account = accountById(accountId)
+    if (!account) return "su cuenta"
+    return `${account.bank_name}${account.account_number ? ` ****${account.account_number.slice(-4)}` : ""}`
+  }
+
+  const canMarkPreOrbit = (payment: Payment) =>
+    canManageHistorical(roleName) &&
+    !payment.is_historical &&
+    !!payment.bank_account_id &&
+    payment.status === "completed" &&
+    payment.payment_date <= preOrbitLastDate(accountById(payment.bank_account_id)?.initial_balance_date)
+
+  const canRevertPreOrbit = (payment: Payment) =>
+    canManageHistorical(roleName) && !!payment.is_historical && !!payment.pre_orbit_marked_at
+
+  const openPreOrbitAction = (payment: Payment, mode: "mark" | "revert") => {
+    setPreOrbitReason("")
+    setPreOrbitAction({ payment, mode })
+  }
+
+  const submitPreOrbitAction = async () => {
+    if (!preOrbitAction) return
+    const reason = preOrbitReason.trim()
+    if (reason.length < 5) {
+      toast.error("Escribe el motivo (mínimo 5 caracteres)")
+      return
+    }
+    setPreOrbitSaving(true)
+    try {
+      const res = await fetch(`/api/payments/${preOrbitAction.payment.id}/pre-orbit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: preOrbitAction.mode, reason }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(json.error || "No se pudo guardar el cambio")
+        return
+      }
+      toast.success(
+        preOrbitAction.mode === "mark"
+          ? `Abono ${preOrbitAction.payment.payment_number} marcado como previo a Orbit`
+          : `Abono ${preOrbitAction.payment.payment_number} vuelve a sumar en su banco`,
+      )
+      setPreOrbitAction(null)
+      setPreOrbitReason("")
+      fetchInvoice()
+      fetchPayments()
+    } finally {
+      setPreOrbitSaving(false)
+    }
+  }
 
   useEffect(() => {
     fetchInvoice()
@@ -255,7 +336,7 @@ export default function InvoiceDetailPage() {
       if (data.agency_id) {
         const { data: accounts } = await supabase
           .from("bank_accounts")
-          .select("id, bank_name, account_number")
+          .select("id, bank_name, account_number, initial_balance_date")
           .eq("agency_id", data.agency_id)
           .eq("is_active", true)
         if (accounts) setBankAccounts(accounts)
@@ -434,11 +515,25 @@ export default function InvoiceDetailPage() {
       return
     }
     const preOrbit = isPreOrbit && canRegisterPreOrbit
-    if (preOrbit && !(newPayment.payment_date >= invoice.issue_date && newPayment.payment_date <= HISTORICAL_MAX_DATE)) {
-      toast.error(
-        `Un pago previo a Orbit debe tener fecha entre la emisión (${formatDate(invoice.issue_date)}) y el 31/12/2025`,
-      )
-      return
+    const preOrbitAccount = preOrbit ? accountById(preOrbitAccountId) : undefined
+    if (preOrbit) {
+      if (preOrbitAccount) {
+        const last = preOrbitLastDate(preOrbitAccount.initial_balance_date)
+        if (newPayment.payment_date < HISTORICAL_MIN_DATE || newPayment.payment_date > last) {
+          toast.error(`Un pago previo a Orbit en esta cuenta debe tener fecha hasta el ${formatDate(last)} (su saldo inicial)`)
+          return
+        }
+      } else if (invoice.is_historical) {
+        if (!(newPayment.payment_date >= invoice.issue_date && newPayment.payment_date <= HISTORICAL_MAX_DATE)) {
+          toast.error(
+            `Sin cuenta, un pago previo a Orbit debe tener fecha entre la emisión (${formatDate(invoice.issue_date)}) y el 31/12/2025`,
+          )
+          return
+        }
+      } else {
+        toast.error("Elige la cuenta donde entró el dinero para validar la fecha contra su saldo inicial")
+        return
+      }
     }
     setActionLoading(true)
 
@@ -447,7 +542,7 @@ export default function InvoiceDetailPage() {
       setActionLoading(false)
       return
     }
-    // La base (trg_01_payment_historical) exige factura histórica, sin banco, rol de finanzas y nunca genera comisión.
+    // La base (trg_01_payment_historical) exige sin banco, rol de finanzas, fecha válida y nunca genera comisión.
     const { error: paymentError } = await supabase
       .from("payments")
       .insert({
@@ -464,7 +559,9 @@ export default function InvoiceDetailPage() {
         bank_account_id: preOrbit ? null : newPayment.bank_account_id || null,
         status: "completed",
         notes: newPayment.notes || null,
-        ...(preOrbit ? { is_historical: true } : {}),
+        ...(preOrbit
+          ? { is_historical: true, pre_orbit_bank_account_id: preOrbitAccount?.id ?? null }
+          : {}),
       })
 
     if (paymentError) {
@@ -477,6 +574,7 @@ export default function InvoiceDetailPage() {
     toast.success(preOrbit ? "Pago previo a Orbit registrado" : "Pago registrado")
     setShowPaymentDialog(false)
     setIsPreOrbit(false)
+    setPreOrbitAccountId("")
     setNewPayment({
       payment_date: new Date().toISOString().split("T")[0],
       amount: 0,
@@ -870,9 +968,18 @@ export default function InvoiceDetailPage() {
                         </TableCell>
                         <TableCell>{formatDate(payment.payment_date)}</TableCell>
                         <TableCell>
-                          {payment.is_historical
-                            ? "Sin banco"
-                            : paymentMethods[payment.payment_method] || payment.payment_method}
+                          {payment.is_historical ? (
+                            <div className="flex flex-col">
+                              <span>Sin banco</span>
+                              {payment.pre_orbit_bank_account_id && (
+                                <span className="text-xs text-muted-foreground">
+                                  Entró en {accountLabel(payment.pre_orbit_bank_account_id)}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            paymentMethods[payment.payment_method] || payment.payment_method
+                          )}
                         </TableCell>
                         <TableCell>{payment.reference_number || "-"}</TableCell>
                         <TableCell className="text-right font-medium text-green-600">
@@ -880,15 +987,40 @@ export default function InvoiceDetailPage() {
                         </TableCell>
                         {canDeletePayments && (
                           <TableCell>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                              onClick={() => openDeletePayment(payment)}
-                              aria-label={`Borrar abono ${payment.payment_number}`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-8 w-8 text-muted-foreground"
+                                  aria-label={`Acciones del abono ${payment.payment_number}`}
+                                >
+                                  <MoreVertical className="h-4 w-4" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                {canMarkPreOrbit(payment) && (
+                                  <DropdownMenuItem onClick={() => openPreOrbitAction(payment, "mark")}>
+                                    <History className="mr-2 h-4 w-4" />
+                                    Marcar como previo a Orbit
+                                  </DropdownMenuItem>
+                                )}
+                                {canRevertPreOrbit(payment) && (
+                                  <DropdownMenuItem onClick={() => openPreOrbitAction(payment, "revert")}>
+                                    <Undo2 className="mr-2 h-4 w-4" />
+                                    Revertir: volver a sumar en banco
+                                  </DropdownMenuItem>
+                                )}
+                                {(canMarkPreOrbit(payment) || canRevertPreOrbit(payment)) && <DropdownMenuSeparator />}
+                                <DropdownMenuItem
+                                  className="text-destructive focus:text-destructive"
+                                  onClick={() => openDeletePayment(payment)}
+                                >
+                                  <Trash2 className="mr-2 h-4 w-4" />
+                                  Borrar abono
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </TableCell>
                         )}
                       </TableRow>
@@ -974,6 +1106,78 @@ export default function InvoiceDetailPage() {
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
+
+          <Dialog
+            open={!!preOrbitAction}
+            onOpenChange={(open) => {
+              if (!open && !preOrbitSaving) setPreOrbitAction(null)
+            }}
+          >
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>
+                  {preOrbitAction?.mode === "mark"
+                    ? `Marcar ${preOrbitAction.payment.payment_number} como previo a Orbit`
+                    : `Revertir ${preOrbitAction?.payment.payment_number ?? ""}`}
+                </DialogTitle>
+                <DialogDescription>
+                  {preOrbitAction && `${formatDate(preOrbitAction.payment.payment_date)} · ${formatCurrency(preOrbitAction.payment.amount)}`}
+                </DialogDescription>
+              </DialogHeader>
+              {preOrbitAction && (
+                <div className="flex flex-col gap-4">
+                  <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground leading-relaxed">
+                    {preOrbitAction.mode === "mark" ? (
+                      <>
+                        <li>
+                          Deja de sumar {formatCurrency(preOrbitAction.payment.amount)} en{" "}
+                          {accountLabel(preOrbitAction.payment.bank_account_id)}, porque ya está dentro de su saldo inicial
+                          (al{" "}
+                          {formatDate(preOrbitLastDate(accountById(preOrbitAction.payment.bank_account_id)?.initial_balance_date))}
+                          ).
+                        </li>
+                        <li>La factura conserva el abono: su saldo pendiente no cambia.</li>
+                        <li>No genera comisión.</li>
+                      </>
+                    ) : (
+                      <>
+                        <li>
+                          Vuelve a sumar {formatCurrency(preOrbitAction.payment.amount)} en{" "}
+                          {accountLabel(preOrbitAction.payment.pre_orbit_bank_account_id)}.
+                        </li>
+                        <li>La factura conserva el abono: su saldo pendiente no cambia.</li>
+                      </>
+                    )}
+                    <li>El cambio y el motivo quedan en el historial de la factura.</li>
+                  </ul>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="pre-orbit-reason">Motivo</Label>
+                    <Textarea
+                      id="pre-orbit-reason"
+                      value={preOrbitReason}
+                      onChange={(e) => setPreOrbitReason(e.target.value)}
+                      maxLength={1000}
+                      rows={3}
+                      placeholder={
+                        preOrbitAction.mode === "mark"
+                          ? "Ej: pago de marzo, ya incluido en el saldo inicial de agosto"
+                          : "Ej: se marcó por error"
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setPreOrbitAction(null)} disabled={preOrbitSaving}>
+                  Cancelar
+                </Button>
+                <Button onClick={submitPreOrbitAction} disabled={preOrbitSaving || preOrbitReason.trim().length < 5}>
+                  {preOrbitSaving && <Spinner className="mr-2 h-4 w-4" />}
+                  {preOrbitAction?.mode === "mark" ? "Marcar como previo a Orbit" : "Revertir"}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </div>
 
         {/* Sidebar */}
@@ -1139,19 +1343,63 @@ export default function InvoiceDetailPage() {
                   checked={isPreOrbit}
                   onCheckedChange={(checked) => {
                     const on = checked === true
+                    const accountId = on ? newPayment.bank_account_id || invoice.bank_account_id || "" : ""
                     setIsPreOrbit(on)
+                    setPreOrbitAccountId(accountId)
                     setNewPayment((prev) => ({
                       ...prev,
-                      payment_date: on ? invoice.issue_date : new Date().toISOString().split("T")[0],
+                      payment_date: on
+                        ? invoice.is_historical && !accountId
+                          ? invoice.issue_date
+                          : preOrbitLastDate(accountById(accountId)?.initial_balance_date)
+                        : new Date().toISOString().split("T")[0],
                     }))
                   }}
                 />
                 <div className="flex flex-col gap-1">
                   <Label htmlFor="pre-orbit-payment">Pago previo a Orbit</Label>
                   <p className="text-sm text-muted-foreground leading-relaxed">
-                    Pago recibido antes de 2026. Reduce el saldo de la factura, no suma en Bancos y no genera comisión.
+                    Pago que ya está dentro del saldo inicial de la cuenta. Reduce el saldo de la factura, no suma en Bancos
+                    y no genera comisión.
                   </p>
                 </div>
+              </div>
+            )}
+            {isPreOrbit && (
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="pre-orbit-account">
+                  Cuenta donde entró el dinero{invoice.is_historical ? " (opcional)" : ""}
+                </Label>
+                <Select
+                  value={preOrbitAccountId}
+                  onValueChange={(value) => {
+                    setPreOrbitAccountId(value)
+                    const last = preOrbitLastDate(accountById(value)?.initial_balance_date)
+                    setNewPayment((prev) => ({
+                      ...prev,
+                      payment_date: prev.payment_date > last ? last : prev.payment_date,
+                    }))
+                  }}
+                >
+                  <SelectTrigger id="pre-orbit-account">
+                    <SelectValue placeholder="Seleccionar cuenta..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {bankAccounts.map((account) => (
+                      <SelectItem key={account.id} value={account.id}>
+                        {account.bank_name} - {account.account_number} (saldo inicial al{" "}
+                        {formatDate(preOrbitLastDate(account.initial_balance_date))})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  {preOrbitAccountId
+                    ? `La fecha debe ser hasta el ${formatDate(preOrbitLastDate(accountById(preOrbitAccountId)?.initial_balance_date))}. Se permiten anticipos (antes de la emisión).`
+                    : invoice.is_historical
+                      ? "Sin cuenta, la fecha debe ser entre la emisión y el 31/12/2025."
+                      : "Obligatoria en facturas normales: la fecha se valida contra su saldo inicial."}
+                </p>
               </div>
             )}
             <div className="grid grid-cols-2 gap-4">
@@ -1159,8 +1407,16 @@ export default function InvoiceDetailPage() {
                 <Label>Fecha de Pago</Label>
                 <Input
                   type="date"
-                  min={isPreOrbit ? invoice.issue_date : MIN_RECORD_DATE}
-                  max={isPreOrbit ? HISTORICAL_MAX_DATE : MAX_RECORD_DATE}
+                  min={
+                    isPreOrbit ? (preOrbitAccountId ? HISTORICAL_MIN_DATE : invoice.issue_date) : MIN_RECORD_DATE
+                  }
+                  max={
+                    isPreOrbit
+                      ? preOrbitAccountId
+                        ? preOrbitLastDate(accountById(preOrbitAccountId)?.initial_balance_date)
+                        : HISTORICAL_MAX_DATE
+                      : MAX_RECORD_DATE
+                  }
                   value={newPayment.payment_date}
                   onChange={(e) => setNewPayment({ ...newPayment, payment_date: e.target.value })}
                 />

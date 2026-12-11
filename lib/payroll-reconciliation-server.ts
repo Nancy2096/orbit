@@ -43,7 +43,11 @@ export async function getPayrollActor(): Promise<PayrollActor | null> {
   return { userId: user.id, roleName, service }
 }
 
-export async function getPaidPayrollPermissions(service: Service, userId: string) {
+// "Corregir pago" (fecha y/o banco de una nómina pagada): solo superadmin y finanzas.
+export const canCorrectPaidPayment = (roleName: string | null) =>
+  roleName === "superadmin" || roleName === "finanzas"
+
+export async function getPaidPayrollPermissions(service: Service, userId: string, roleName: string | null = null) {
   const [edit, editDate, cancel] = await Promise.all([
     service.rpc("can_manage_paid_payroll", { p_user: userId, p_key: "payroll.edit_paid" }),
     service.rpc("can_manage_paid_payroll", { p_user: userId, p_key: "payroll.edit_payment_date" }),
@@ -53,6 +57,7 @@ export async function getPaidPayrollPermissions(service: Service, userId: string
     editPaid: edit.data === true,
     editPaymentDate: editDate.data === true || edit.data === true,
     cancel: cancel.data === true,
+    correctPayment: canCorrectPaidPayment(roleName),
   }
 }
 
@@ -113,19 +118,39 @@ export async function computeStaffMovement(service: Service, period: PeriodRow, 
   // El banco de origen vigente del colaborador manda; el de la foto puede estar
   // desactualizado y solo se usa si hoy no tiene banco capturado.
   const bankName = String(staffRow?.payroll_bank_name || entry.staff?.payroll_bank_name || "").trim()
-  if (!bankName) return { missing: "Sin banco de origen" as const }
 
-  const [{ data: accounts }, { data: currencies }] = await Promise.all([
+  const [{ data: accounts }, { data: currencies }, { data: lastBankChange }] = await Promise.all([
     service.from("bank_accounts").select("id, bank_name, agency_id, is_primary, currency_id").eq("is_active", true),
     service.from("currencies").select("id, code"),
+    // Si finanzas corrigió el banco de este pago, el recálculo (al subir o quitar el
+    // comprobante) conserva esa cuenta en vez de volver al banco de nómina del colaborador.
+    service
+      .from("payroll_audit_log")
+      .select("action, after")
+      .eq("period_id", period.id)
+      .eq("staff_id", staffId)
+      .in("action", [
+        "payment_corrected",
+        "payment_correction_reverted",
+        "bank_movement_account_corrected",
+        "bank_movement_account_reverted",
+      ])
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
   ])
+  const correctedId = (lastBankChange?.after as { bank_account_id?: string } | null)?.bank_account_id
+  const corrected = correctedId ? (accounts || []).find((a) => a.id === correctedId) : undefined
+
   const matches = (accounts || []).filter(
-    (a) => String(a.bank_name || "").trim().toLowerCase() === bankName.toLowerCase(),
+    (a) => !!bankName && String(a.bank_name || "").trim().toLowerCase() === bankName.toLowerCase(),
   )
   const sameAgency = matches.filter((a) => a.agency_id === period.agency_id)
   const pool = sameAgency.length > 0 ? sameAgency : matches
-  const account = pool.find((a) => a.is_primary) || pool[0]
-  if (!account) return { missing: `Sin cuenta bancaria activa para ${bankName}` as const }
+  const account = corrected || pool.find((a) => a.is_primary) || pool[0]
+  if (!account) {
+    return { missing: bankName ? (`Sin cuenta bancaria activa para ${bankName}` as const) : ("Sin banco de origen" as const) }
+  }
 
   const codeById = (id: string | null | undefined) =>
     (currencies || []).find((c) => c.id === id)?.code || "MXN"
