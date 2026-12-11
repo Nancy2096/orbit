@@ -46,28 +46,21 @@ async function main() {
         count(*) filter (where income_type = 'agency_income')::int agency,
         count(*) filter (where income_type is null)::int missing
       from invoices`)
-    const tpp = await one(`select count(distinct invoice_id)::int n from third_party_payments where invoice_id is not null`)
-    check("Las facturas de pagos por cuenta de cliente quedan como Inversión del cliente",
-      split.investment === tpp.n, `${split.investment} de ${tpp.n}`)
-    check("El resto queda como Ingreso de la agencia",
-      split.agency === before.invoices - tpp.n && split.missing === 0, `${split.agency} facturas`)
+    check("Todas las facturas existentes quedan como Ingreso de la agencia",
+      split.agency === before.invoices && split.investment === 0 && split.missing === 0,
+      `${split.agency} de ${before.invoices} facturas`)
 
-    const perInvoice = await q(`select i.id,
-        count(*) filter (where ii.income_type = 'client_investment')::int inv,
-        count(*) filter (where ii.income_type = 'agency_income')::int ag
-      from invoices i join invoice_items ii on ii.invoice_id = i.id
-      where i.income_type = 'client_investment' group by i.id`)
-    const bad = perInvoice.filter((r) => r.inv !== 1 || r.ag !== 1)
-    check("Cada factura de pago por cliente tiene 1 línea de inversión y 1 de comisión",
-      bad.length === 0 && perInvoice.length === tpp.n, bad.length ? `${bad.length} distintas` : `${perInvoice.length} facturas`)
+    const tpp = await one(`select count(distinct t.invoice_id)::int n,
+        count(distinct t.invoice_id) filter (where i.income_type = 'agency_income')::int agency
+      from third_party_payments t join invoices i on i.id = t.invoice_id`)
+    check("Las facturas de pagos por cuenta de cliente no se reclasifican",
+      tpp.agency === tpp.n, `${tpp.agency} de ${tpp.n} como Ingreso de la agencia`)
 
-    const commission = await one(`select count(*)::int n from invoice_items ii join invoices i on i.id = ii.invoice_id
-      where i.income_type = 'client_investment' and ii.description ilike 'Comisión por gestión de pago%' and ii.income_type <> 'agency_income'`)
-    check("Las líneas de comisión son Ingreso de la agencia", commission.n === 0)
-
-    const agencyItems = await one(`select count(*)::int n from invoice_items ii join invoices i on i.id = ii.invoice_id
-      where i.income_type = 'agency_income' and ii.income_type <> 'agency_income'`)
-    check("Las líneas de facturas de la agencia heredan su tipo", agencyItems.n === 0)
+    const items = await one(`select count(*)::int total,
+        count(*) filter (where income_type = 'agency_income')::int agency
+      from invoice_items`)
+    check("Todas las líneas existentes quedan como Ingreso de la agencia",
+      items.agency === before.items && items.total === before.items, `${items.agency} de ${before.items} líneas`)
 
     const after = await one(`select count(*)::int history from finance_history`)
     check("El relleno no escribe en el historial de finanzas", after.history === before.history,

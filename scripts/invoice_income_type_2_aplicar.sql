@@ -12,30 +12,20 @@ begin;
 alter table public.invoices add column if not exists income_type text;
 alter table public.invoice_items add column if not exists income_type text;
 
--- Clasificar sin llenar el historial de finanzas con 237 cambios automáticos.
+-- Decisión de Tony: la clasificación aplica solo a facturas nuevas. Todas las facturas y líneas
+-- existentes, incluidas las de pagos por cuenta de cliente, quedan como Ingreso de la agencia.
+-- Se rellena sin escribir en el historial de finanzas.
 alter table public.invoices disable trigger trg_finance_history;
 
-update public.invoices i
-   set income_type = case
-         when exists (select 1 from public.third_party_payments t where t.invoice_id = i.id)
-           then 'client_investment'
-         else 'agency_income'
-       end
- where i.income_type is null;
+update public.invoices
+   set income_type = 'agency_income'
+ where income_type is null;
 
 alter table public.invoices enable trigger trg_finance_history;
 
--- Facturas de pagos por cuenta de cliente: la línea de comisión es ingreso de la agencia,
--- la del monto original es inversión del cliente. El resto de las líneas hereda el tipo de su factura.
-update public.invoice_items ii
-   set income_type = case
-         when i.income_type = 'client_investment' and ii.description ilike 'Comisión por gestión de pago%'
-           then 'agency_income'
-         else i.income_type
-       end
-  from public.invoices i
- where i.id = ii.invoice_id
-   and ii.income_type is null;
+update public.invoice_items
+   set income_type = 'agency_income'
+ where income_type is null;
 
 -- Valor por defecto para que el código anterior (que no envía income_type) siga creando facturas.
 -- La pantalla nueva lo pide obligatorio.
