@@ -19,6 +19,45 @@ Pruebas con reversión total: `scripts/bank_transfers_1_vista_previa.cjs` y
 `scripts/bank_transfers_1b_otros_movimientos.cjs` (gastos, nómina y movimientos manuales no
 cambian). Revertir: `scripts/bank_transfers_3_revertir.sql`.
 
+### Tipo de ingreso de facturas: sale antes del 15/12 con el PR #194
+
+Finanzas necesita la clasificación de facturas antes del pago del 15. El PR #194 (rama
+`v0/tipo-ingreso-facturas`) ya está actualizado con `main` (incluye el #195 y el #196) y no
+depende del #190.
+
+| Paso | Qué hacer | Estado |
+| --- | --- | --- |
+| A | Correr la vista previa y entregar a finanzas el CSV con la clasificación propuesta por línea. | Hecho 12/10/2026 |
+| B | Finanzas revisa el CSV y confirma o corrige las líneas marcadas como dudosas. | Pendiente |
+| C | Aplicar `scripts/invoice_income_type_2_aplicar.sql` (con las correcciones de finanzas) y comparar la huella de datos. | Pendiente |
+| D | Probar en el preview del #194 sin guardar: Nueva factura, Clonar, Editar, filtro y reportes. | Pendiente |
+| E | Fusionar el PR #194 con confirmación. | Pendiente |
+
+- Prueba con reversión total (no cambia datos): `scripts/invoice_income_type_1_vista_previa.cjs`
+- Aplicar: `scripts/invoice_income_type_2_aplicar.sql`
+- Revertir: `scripts/invoice_income_type_3_revertir.sql`
+
+Qué hace el script:
+
+- Agrega `income_type` (`agency_income` / `client_investment`) a `invoices` como valor por
+  defecto y a `invoice_items` como clasificación real de cada línea. Las líneas sin tipo toman
+  el de su factura.
+- Clasifica las existentes: en las facturas de pagos por cuenta de cliente, la línea del monto
+  original queda como `client_investment` y la de comisión como `agency_income`. El resto queda
+  como `agency_income`.
+- Crea la vista `invoice_income_split` (con `security_invoker`), que usan los reportes para
+  excluir sólo las líneas de inversión.
+
+Orden: vista previa, revisión de finanzas, aplicar el SQL y después fusionar el PR.
+
+- `income_type` tiene `agency_income` como valor por defecto (factura y línea). Con el SQL
+  aplicado y el PR sin fusionar, la app actual sigue creando facturas; quedan como ingreso de la
+  agencia y se pueden reclasificar.
+- La pantalla nueva sí pide el tipo de ingreso obligatorio.
+- No fusionar el PR antes de aplicar el SQL: el código nuevo falla si la columna no existe.
+
+Los reportes no se rompen en ningún caso: si la vista no existe, siguen sumando el total como antes.
+
 ### Proteger movimientos bancarios: después del pago del 15/12/2026
 
 **No aplicar antes del pago del 15/12/2026.** Seguir este orden.

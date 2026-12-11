@@ -814,6 +814,7 @@ const resetForm = () => {
           project_id: payment.project_id || null,
           invoice_number: invoiceNumber,
           invoice_type: "standard",
+          income_type: "client_investment",
           status: "pending",
           issue_date: new Date().toISOString().split('T')[0],
           due_date: dueDate.toISOString().split('T')[0],
@@ -849,6 +850,7 @@ const resetForm = () => {
           tax_amount: 0,
           total: payment.original_amount,
           sort_order: 0,
+          income_type: "client_investment",
         },
         {
           invoice_id: invoice.id,
@@ -861,6 +863,7 @@ const resetForm = () => {
           tax_amount: payment.tax_amount || 0,
           total: Math.round((payment.commission_amount + (payment.tax_amount || 0)) * 100) / 100,
           sort_order: 1,
+          income_type: "agency_income",
         },
       ]
 

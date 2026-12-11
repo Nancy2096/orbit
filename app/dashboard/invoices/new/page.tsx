@@ -45,6 +45,14 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { ArrowLeft, Plus, Trash2, Calculator, Pencil, X, Check, BadgePercent } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
+import {
+  INCOME_TYPES,
+  INCOME_TYPE_LABELS,
+  INCOME_TYPE_SHORT_LABELS,
+  isIncomeType,
+  resolveLineIncomeType,
+  type IncomeType,
+} from "@/lib/invoice-income-type"
 
 interface Agency {
   id: string
@@ -137,6 +145,8 @@ interface InvoiceItem {
   subtotal: number
   tax_amount: number
   total: number
+  /** null = sigue el tipo de la factura. */
+  income_type?: IncomeType | null
 }
 
 const cfdiUses = [
@@ -226,6 +236,7 @@ function NewInvoiceForm() {
     project_id: "",
     invoice_number: "",
     invoice_type: "standard",
+    income_type: "" as IncomeType | "",
     issue_date: new Date().toISOString().split("T")[0],
     due_date: "",
     currency_id: "",
@@ -410,7 +421,7 @@ useEffect(() => {
       const { data: source, error: sourceError } = await supabase
         .from("invoices")
         .select(
-          "id, invoice_number, is_historical, agency_id, client_id, account_id, project_id, invoice_type, currency_id, exchange_rate, tax_rate, payment_terms, cfdi_use, payment_method, notes, internal_notes",
+          "id, invoice_number, is_historical, agency_id, client_id, account_id, project_id, invoice_type, income_type, currency_id, exchange_rate, tax_rate, payment_terms, cfdi_use, payment_method, notes, internal_notes",
         )
         .eq("id", cloneId)
         .maybeSingle()
@@ -423,7 +434,7 @@ useEffect(() => {
 
       const { data: sourceItems, error: itemsError } = await supabase
         .from("invoice_items")
-        .select("service_id, description, quantity, unit_price, discount_percentage, tax_rate, sort_order")
+        .select("service_id, description, quantity, unit_price, discount_percentage, tax_rate, sort_order, income_type")
         .eq("invoice_id", cloneId)
         .order("sort_order")
 
@@ -444,6 +455,7 @@ useEffect(() => {
         account_id: agencyActive ? source.account_id || "" : "",
         project_id: agencyActive ? source.project_id || "" : "",
         invoice_type: source.invoice_type || prev.invoice_type,
+        income_type: isIncomeType(source.income_type) ? source.income_type : "",
         issue_date: new Date().toISOString().split("T")[0],
         currency_id: currency ? currency.id : prev.currency_id,
         // A new invoice uses today's exchange rate, not the original one.
@@ -469,6 +481,9 @@ useEffect(() => {
             subtotal: 0,
             tax_amount: 0,
             total: 0,
+            // Keep only overrides; lines matching the invoice keep following it.
+            income_type:
+              isIncomeType(item.income_type) && item.income_type !== source.income_type ? item.income_type : null,
           }),
         ),
       )
@@ -845,6 +860,13 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
       return
     }
 
+    const invoiceIncomeType = formData.income_type
+    if (!isIncomeType(invoiceIncomeType)) {
+      setError("Elige el tipo de ingreso de la factura")
+      setLoading(false)
+      return
+    }
+
     const totals = calculateTotals()
 
     // Siempre reservamos el folio de forma atómica al guardar para garantizar
@@ -867,6 +889,7 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
         project_id: formData.project_id || null,
         invoice_number: invoiceNumber,
         invoice_type: formData.invoice_type,
+        income_type: invoiceIncomeType,
         is_historical: isHistorical,
         sat_folio: isHistorical ? satFolio.trim() || null : null,
         status: "draft",
@@ -907,6 +930,7 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
       tax_amount: item.tax_amount,
       total: item.total,
       sort_order: index,
+      income_type: resolveLineIncomeType(item.income_type, invoiceIncomeType),
     }))
 
     const { error: itemsError } = await supabase.from("invoice_items").insert(itemsToInsert)
@@ -1033,6 +1057,31 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                         : "Folio consecutivo. Se asigna al guardar y no se reutiliza aunque la factura se cancele."}
                     </p>
                   </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="income_type">Tipo de ingreso *</Label>
+                  <Select
+                    value={formData.income_type}
+                    onValueChange={(value) =>
+                      setFormData((prev) => ({ ...prev, income_type: isIncomeType(value) ? value : "" }))
+                    }
+                  >
+                    <SelectTrigger id="income_type" className="md:w-1/2">
+                      <SelectValue placeholder="Seleccionar tipo de ingreso" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {INCOME_TYPES.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {INCOME_TYPE_LABELS[type]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Es el tipo de todas las líneas, salvo las que cambies en la tabla de partidas. Los reportes de
+                    ingresos excluyen las líneas de inversión del cliente.
+                  </p>
                 </div>
 
                 {canRegisterHistorical && (
@@ -1580,6 +1629,7 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                         <TableHead className="text-right">Subtotal</TableHead>
                         <TableHead className="text-right">IVA</TableHead>
                         <TableHead className="text-right">Total</TableHead>
+                        <TableHead>Tipo</TableHead>
                         <TableHead className="w-[50px]"></TableHead>
                       </TableRow>
                     </TableHeader>
@@ -1637,6 +1687,34 @@ const fetchAccounts = async (clientId: string, agencyId: string) => {
                           <TableCell className="text-right">{formatCurrency(item.subtotal)}</TableCell>
                           <TableCell className="text-right">{formatCurrency(item.tax_amount)}</TableCell>
                           <TableCell className="text-right font-medium">{formatCurrency(item.total)}</TableCell>
+                          <TableCell>
+                            <Select
+                              value={item.income_type ?? "inherit"}
+                              onValueChange={(value) =>
+                                setItems((prev) =>
+                                  prev.map((it) =>
+                                    it.id === item.id ? { ...it, income_type: isIncomeType(value) ? value : null } : it,
+                                  ),
+                                )
+                              }
+                            >
+                              <SelectTrigger className="h-8 w-36" aria-label={`Tipo de ingreso de ${item.description}`}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="inherit">
+                                  {isIncomeType(formData.income_type)
+                                    ? `Según factura (${INCOME_TYPE_SHORT_LABELS[formData.income_type]})`
+                                    : "Según factura"}
+                                </SelectItem>
+                                {INCOME_TYPES.map((type) => (
+                                  <SelectItem key={type} value={type}>
+                                    {INCOME_TYPE_LABELS[type]}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </TableCell>
                           <TableCell>
                             <Button
                               type="button"

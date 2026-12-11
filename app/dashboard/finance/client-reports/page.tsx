@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from "react"
 import { useTabParam } from "@/hooks/use-tab-param"
 import { createClient } from "@/lib/supabase/client"
+import { agencyPortion, fetchInvestmentTotals, type InvoiceIncomeSplit } from "@/lib/invoice-income-type"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -219,6 +220,7 @@ export default function ClientReportsPage() {
   
   // Data
   const [invoices, setInvoices] = useState<Invoice[]>([])
+  const [investmentSplits, setInvestmentSplits] = useState<Map<string, InvoiceIncomeSplit>>(new Map())
   const [payments, setPayments] = useState<Payment[]>([])
   const [expenses, setExpenses] = useState<Expense[]>([])
 
@@ -330,7 +332,10 @@ export default function ClientReportsPage() {
     if (dateFilter?.end) invoiceQuery = invoiceQuery.lte("issue_date", dateFilter.end.toISOString().split("T")[0])
 
     const { data: invoiceData } = await invoiceQuery.order("issue_date", { ascending: false })
-    if (invoiceData) setInvoices(invoiceData)
+    if (invoiceData) {
+      setInvoices(invoiceData)
+      setInvestmentSplits(await fetchInvestmentTotals(supabase, invoiceData.map((inv) => inv.id as string)))
+    }
 
     // Fetch Payments
     let paymentQuery = supabase
@@ -365,7 +370,10 @@ export default function ClientReportsPage() {
 
   // Calculated metrics
   const metrics = useMemo(() => {
-    const totalInvoiced = invoices.reduce((sum, inv) => sum + Number(inv.total_amount || 0), 0)
+    const totalInvoiced = invoices.reduce(
+      (sum, inv) => sum + agencyPortion(Number(inv.total_amount || 0), investmentSplits.get(inv.id)),
+      0,
+    )
     const totalPaid = payments.reduce((sum, pay) => sum + Number(pay.amount || 0), 0)
     const totalExpenses = expenses.reduce((sum, exp) => sum + Number(exp.amount || 0), 0)
     const totalDebt = invoices.reduce((sum, inv) => sum + Number(inv.balance_due || 0), 0)
@@ -392,7 +400,7 @@ export default function ClientReportsPage() {
       avgInvoice: invoices.length > 0 ? totalInvoiced / invoices.length : 0,
       avgPayment: payments.length > 0 ? totalPaid / payments.length : 0
     }
-  }, [invoices, payments, expenses])
+  }, [invoices, payments, expenses, investmentSplits])
 
   // Monthly data for charts
   const monthlyData = useMemo(() => {
@@ -401,7 +409,7 @@ export default function ClientReportsPage() {
     invoices.forEach(inv => {
       const month = inv.issue_date.substring(0, 7)
       if (!months[month]) months[month] = { month, invoiced: 0, paid: 0, expenses: 0, profit: 0 }
-      months[month].invoiced += Number(inv.total_amount || 0)
+      months[month].invoiced += agencyPortion(Number(inv.total_amount || 0), investmentSplits.get(inv.id))
     })
 
     payments.forEach(pay => {

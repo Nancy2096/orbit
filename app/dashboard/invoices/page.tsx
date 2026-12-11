@@ -18,6 +18,7 @@ import {
   validateCfdiFiles,
   validateEmailList,
 } from "@/lib/invoice-email-rules"
+import { INCOME_TYPES, INCOME_TYPE_LABELS } from "@/lib/invoice-income-type"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { MIN_RECORD_DATE, MAX_RECORD_DATE } from "@/lib/date-limits"
@@ -78,6 +79,7 @@ interface Invoice {
   is_historical?: boolean | null
   third_party_payment_id?: string | null
   invoice_type: string
+  income_type?: string | null
   status: string
   issue_date: string
   due_date: string | null
@@ -123,6 +125,7 @@ export default function InvoicesPage() {
   const [searchTerm, setSearchTerm] = useState("")
   const [selectedAgency, setSelectedAgency] = useState<string>("all")
   const [selectedStatus, setSelectedStatus] = useState<string>("all")
+  const [selectedIncomeType, setSelectedIncomeType] = useState<string>("all")
   const [includeHistoricalOverdue, setIncludeHistoricalOverdue] = useState(false)
   // Filtro por fecha de emisión: preset (mes/rango) + valores personalizados.
   const [datePreset, setDatePreset] = useState<string>("all")
@@ -727,7 +730,11 @@ if (agencyId) {
       }
     }
 
-    return matchesSearch && matchesDate
+    const matchesIncomeType =
+      selectedIncomeType === "all" ||
+      (selectedIncomeType === "unclassified" ? !invoice.income_type : invoice.income_type === selectedIncomeType)
+
+    return matchesSearch && matchesDate && matchesIncomeType
   })
 
   // Montos de los indicadores superiores, separados por moneda (MXN y USD).
@@ -1120,6 +1127,20 @@ if (agencyId) {
                     {config.label}
                   </SelectItem>
                 ))}
+              </SelectContent>
+            </Select>
+            <Select value={selectedIncomeType} onValueChange={setSelectedIncomeType}>
+              <SelectTrigger className="w-full md:w-[200px]" aria-label="Tipo de ingreso">
+                <SelectValue placeholder="Tipo de ingreso" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Todos los tipos</SelectItem>
+                {INCOME_TYPES.map((type) => (
+                  <SelectItem key={type} value={type}>
+                    {INCOME_TYPE_LABELS[type]}
+                  </SelectItem>
+                ))}
+                <SelectItem value="unclassified">Sin clasificar</SelectItem>
               </SelectContent>
             </Select>
             <Select value={datePreset} onValueChange={setDatePreset}>
